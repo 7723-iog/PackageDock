@@ -133,6 +133,10 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(notice = "123 云盘当前仅支持浏览；请返回输入页填写 authorToken 后再下载 APK。") }
             return
         }
+        if (opened.platform == SharePlatform.C139 && snapshot.cookie.isBlank()) {
+            _state.update { it.copy(notice = "139 和彩云当前仅支持浏览；请返回输入页填写账号 Cookie 后再下载 APK。") }
+            return
+        }
         viewModelScope.launch {
             _state.update { it.copy(busyFileId = file.fid, notice = null, error = null) }
             service.resolve(opened, file, snapshot.cookie)

@@ -1,5 +1,7 @@
 package com.packagedock.app.data.cloud
 
+import com.yunx.app.data.network.C139Api
+import com.yunx.app.data.network.C139Constants
 import com.yunx.app.data.network.GuangYaApi
 import com.yunx.app.data.network.GuangYaConstants
 import com.yunx.app.data.network.ILanzouApi
@@ -17,6 +19,7 @@ import com.yunx.app.data.network.UCApi
 import com.yunx.app.data.network.model.DownloadLink
 import com.yunx.app.data.network.model.ShareFile
 import com.yunx.app.data.network.model.ShareSession
+import com.yunx.app.data.repository.C139ResolveRepository
 import com.yunx.app.data.repository.GuangYaResolveRepository
 import com.yunx.app.data.repository.ILanzouAccountRepository
 import com.yunx.app.data.repository.ILanzouResolveRepository
@@ -46,6 +49,7 @@ class CloudShareService(
     private val guangYaRepository: GuangYaResolveRepository = GuangYaResolveRepository(GuangYaApi()) { null },
     private val iLanzouRepository: ILanzouResolveRepository = ILanzouResolveRepository(ILanzouApi(), ILanzouAccountRepository()),
     private val pan123Repository: Pan123ResolveRepository = Pan123ResolveRepository(Pan123Api()) { null },
+    private val c139Repository: C139ResolveRepository = C139ResolveRepository(C139Api()),
 ) {
     fun recognize(text: String): SharePlatform? = ShareLinkParser.parse(text)?.platform
 
@@ -55,7 +59,7 @@ class CloudShareService(
         val parsed = ShareLinkParser.parse(text)
             ?: return Result.failure(IllegalArgumentException("没有识别到支持的网盘分享链接"))
         val repository = repositoryFor(parsed.platform)
-            ?: return Result.failure(IllegalArgumentException("首版先接入夸克与 UC；${parsed.platform.displayName} 解析器稍后接入"))
+            ?: return Result.failure(IllegalArgumentException("${parsed.platform.displayName} 解析器尚未接入"))
         return runCatching {
             val session = repository.createSession(text, parsed.pwd, cookie).getOrThrow()
             CloudOpened(
@@ -81,6 +85,9 @@ class CloudShareService(
             ?: return Result.failure(IllegalArgumentException("平台尚未接入"))
         if (opened.platform == SharePlatform.PAN123 && cookie.isBlank()) {
             return Result.failure(IllegalStateException("123 云盘下载直链需要登录 Token；请返回输入页填写 authorToken"))
+        }
+        if (opened.platform == SharePlatform.C139 && cookie.isBlank()) {
+            return Result.failure(IllegalStateException("139 和彩云下载直链需要登录 Cookie；请返回输入页填写包含账号信息的 Cookie"))
         }
         return runCatching {
             val link = if (cookie.isBlank()) {
@@ -113,6 +120,7 @@ class CloudShareService(
         SharePlatform.GUANGYA -> guangYaRepository
         SharePlatform.ILANZOU -> iLanzouRepository
         SharePlatform.PAN123 -> pan123Repository
+        SharePlatform.C139 -> c139Repository
         else -> null
     }
 
@@ -166,6 +174,9 @@ class CloudShareService(
                 "User-Agent" to Pan123Constants.WEB_UA,
                 "Referer" to Pan123Constants.DOWNLOAD_REFERER,
             )
+            SharePlatform.C139 -> linkedMapOf(
+                "User-Agent" to C139Constants.PC_UA,
+            )
             else -> emptyMap()
         }
     }
@@ -178,6 +189,7 @@ class CloudShareService(
             SharePlatform.GUANGYA,
             SharePlatform.ILANZOU,
             SharePlatform.PAN123,
+            SharePlatform.C139,
         )
     }
 }

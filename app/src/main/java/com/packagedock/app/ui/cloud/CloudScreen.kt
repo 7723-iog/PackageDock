@@ -66,7 +66,7 @@ private fun CloudInput(
     ) {
         Text("网盘分享解析", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
         Text(
-            "粘贴夸克、UC、蓝奏云、蓝奏优享、光鸭或 123 云盘分享文案，应用会尝试识别链接和提取码。当前先接入游客解析；可选填 Cookie 使用现有登录态，Cookie 只保留在本次页面内存中。",
+            "粘贴夸克、UC、蓝奏云、蓝奏优享、光鸭、123 云盘或 139 和彩云分享文案，应用会尝试识别链接和提取码。当前先接入游客解析；可选填 Cookie 使用现有登录态，Cookie 只保留在本次页面内存中。",
             style = MaterialTheme.typography.bodyMedium,
         )
         OutlinedTextField(
@@ -79,8 +79,8 @@ private fun CloudInput(
             supportingText = {
                 val platform = state.detectedPlatform
                 val label = when (platform) {
-                    null -> "支持夸克 / UC / 蓝奏云 / 蓝奏优享 / 光鸭 / 123 云盘；115、139、迅雷、百度继续接入"
-                    SharePlatform.QUARK, SharePlatform.UC, SharePlatform.LANZOU, SharePlatform.ILANZOU, SharePlatform.GUANGYA, SharePlatform.PAN123 -> "已识别：${platform.displayName}"
+                    null -> "支持夸克 / UC / 蓝奏云 / 蓝奏优享 / 光鸭 / 123 云盘 / 139 和彩云；115、迅雷、百度继续接入"
+                    SharePlatform.QUARK, SharePlatform.UC, SharePlatform.LANZOU, SharePlatform.ILANZOU, SharePlatform.GUANGYA, SharePlatform.PAN123, SharePlatform.C139 -> "已识别：${platform.displayName}"
                     else -> "已识别：${platform.displayName}（当前版本尚未接入）"
                 }
                 Text(label)
@@ -91,7 +91,7 @@ private fun CloudInput(
             onValueChange = onCookieChange,
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
-            label = { Text("可选 Cookie / 123 authorToken（仅内存，不落库）") },
+            label = { Text("可选 Cookie / Token（123 用 authorToken，139 用 Cookie；仅内存）") },
             visualTransformation = PasswordVisualTransformation(),
         )
         state.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
@@ -130,6 +130,7 @@ private fun CloudBrowser(
             Text(
                 text = when {
                     opened.platform == SharePlatform.PAN123 && state.cookie.isBlank() -> "123 云盘 · 可匿名浏览；下载需返回填写 authorToken"
+                    opened.platform == SharePlatform.C139 && state.cookie.isBlank() -> "139 和彩云 · 可匿名浏览；下载需返回填写账号 Cookie"
                     else -> "${opened.platform.displayName} · 仅 APK 可下载"
                 },
                 style = MaterialTheme.typography.bodySmall,
