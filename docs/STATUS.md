@@ -19,7 +19,7 @@
 
 - 2026-12-27 阶段 11（完整版优化）：内置 YunX `ChunkDownloader` 与调度预算，替换原先仅 4 并发的简化实现。现在 6 MB 文件按 256 KB 切成 24 片、32 worker 工作窃取，慢连接看门狗会主动断开并续传；HTTP/1.1 下载客户端、进程级在飞预算按堆内存限制在 8–512。Android 14 模拟器在约 366 KB/s 网络限速下实测 16.3 MB 蓝奏 APK 显示 `3.4 MB/s · 21 线程`，约 5 秒完成，暂停后继续仍完成且 SHA-256 与上游一致。
 - 阶段 11 同时补齐计划书缺口：搜索历史、Token 用于资产下载、资产更新时间、重复资产去重、多 APK/split 汇总提示、跨任务队列、网络恢复自动重试、合并期双倍空间预留、ENOSPC 与网络错误区分、完成文件删除入口、完整权限列表、安装前二次哈希/大小复验、Room schema 导出与 1→2 迁移测试、Compose/迁移/APK 体检仪器测试、正式签名 Release 构建；GitHub Actions 工作流已准备，待 workflow scope 授权后推送。
-- 当前 Release 冒烟：`PackageDock-0.2.0-release-20261227.apk`（SHA-256 `2001DD4A6142D543AA2EB5CC3930C58A0F9AFA3FFF98EEB36E628AA69BE788CF`）冷启动正常；GitHub 搜索/历史、APKUpdater 3.9 MB 下载、上游 SHA-256 校验、体检、未知来源授权和系统确认安装全部通过，最终系统内出现 `com.apkupdater.ci` 0.0.604 (604)；logcat 无崩溃。
+- 当前 Release 冒烟：`PackageDock-0.2.0-release-20261227.apk`（含“关于”页，SHA-256 `1387368BB15BBFFB1E7081CB569B13D1959A423678DC40BA7330A6DDC2D02317`）冷启动正常；GitHub 搜索/历史、APKUpdater 3.9 MB 下载、上游 SHA-256 校验、体检、未知来源授权和系统确认安装全部通过，最终系统内出现 `com.apkupdater.ci` 0.0.604 (604)；logcat 无崩溃。
 
 ## 已知限制
 

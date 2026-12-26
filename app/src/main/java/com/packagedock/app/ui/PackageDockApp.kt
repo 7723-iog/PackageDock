@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CloudQueue
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -23,6 +24,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.packagedock.app.ui.about.AboutScreen
 import com.packagedock.app.ui.cloud.CloudScreen
 import com.packagedock.app.ui.github.GitHubScreen
 import com.packagedock.app.ui.github.GitHubViewModel
@@ -32,6 +34,7 @@ enum class MainTab(val label: String) {
     GITHUB("GitHub"),
     CLOUD("网盘"),
     TASKS("任务"),
+    ABOUT("关于"),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -81,6 +84,7 @@ fun PackageDockApp(
                                     MainTab.GITHUB -> Icons.Outlined.Search
                                     MainTab.CLOUD -> Icons.Outlined.CloudQueue
                                     MainTab.TASKS -> Icons.Outlined.Download
+                                    MainTab.ABOUT -> Icons.Outlined.Info
                                 },
                                 contentDescription = item.label,
                             )
@@ -113,6 +117,7 @@ fun PackageDockApp(
                 )
             }
             MainTab.TASKS -> androidx.compose.foundation.layout.Box(modifier = contentModifier) { TasksScreen() }
+            MainTab.ABOUT -> androidx.compose.foundation.layout.Box(modifier = contentModifier) { AboutScreen() }
         }
     }
 

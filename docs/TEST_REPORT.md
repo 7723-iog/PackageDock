@@ -31,8 +31,8 @@
    - GitHub 任务保留；旧云盘签名 URL 被替换为不可执行占位 URL；`cloudReferenceJson` 为空。
 2. `AndroidApkInspectorInstrumentedTest.inspectsTheInstalledPackageApk`
    - 对已安装 PackageDock APK 体检，验证包名、版本、权限、签名、非 split、本地 SHA-256 格式。
-3. `AppSmokeUiTest.mainTabsRenderSearchCloudAndTasksScreens`
-   - Compose UI 测试验证 GitHub、网盘、任务三个主页面渲染和切换。
+3. `AppSmokeUiTest.mainTabsRenderSearchCloudTasksAndAboutScreens`
+   - Compose UI 测试验证 GitHub、网盘、任务、关于四个主页面渲染和切换。
 
 ## 模拟器端到端
 
@@ -58,8 +58,8 @@
 
 ### v0.2.0 Release 冒烟
 
-- 正式签名 APK `PackageDock-0.2.0-release-20261227.apk` 安装成功，冷启动约 2.6 秒。
-- APK SHA-256：`2001DD4A6142D543AA2EB5CC3930C58A0F9AFA3FFF98EEB36E628AA69BE788CF`。
+- 正式签名 APK `PackageDock-0.2.0-release-20261227.apk` 安装成功，冷启动约 1.3 秒；“关于”页显示版本、AGPL-3.0、YunX 上游、GitHub 仓库、Release 和隐私说明。
+- APK SHA-256：`1387368BB15BBFFB1E7081CB569B13D1959A423678DC40BA7330A6DDC2D02317`。
 - 主页 GitHub 搜索 UI 正常渲染。
 - logcat 无崩溃。
 

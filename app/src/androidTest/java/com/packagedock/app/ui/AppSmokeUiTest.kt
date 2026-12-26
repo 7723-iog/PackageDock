@@ -16,7 +16,7 @@ class AppSmokeUiTest {
     val composeRule = createAndroidComposeRule<MainActivity>()
 
     @Test
-    fun mainTabsRenderSearchCloudAndTasksScreens() {
+    fun mainTabsRenderSearchCloudTasksAndAboutScreens() {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("搜索 GitHub 仓库").assertExists()
         composeRule.onNodeWithText("网盘").performClick()
@@ -25,5 +25,8 @@ class AppSmokeUiTest {
         composeRule.onNodeWithText("任务").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("下载任务").assertIsDisplayed()
+        composeRule.onNodeWithText("关于").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("开源与许可证").assertIsDisplayed()
     }
 }
