@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.packagedock.app.PackageDockApplication
 import com.packagedock.app.data.cloud.CloudOpened
 import com.packagedock.app.data.cloud.CloudShareService
+import com.packagedock.app.data.settings.CloudCredentialStore
 import com.packagedock.app.domain.download.DownloadRequest
 import com.yunx.app.data.network.SharePlatform
 import com.yunx.app.data.network.model.ShareFile
@@ -27,33 +28,65 @@ data class CloudUiState(
     val error: String? = null,
     val notice: String? = null,
     val busyFileId: String? = null,
+    val credentialSaved: Boolean = false,
+    val saveCredential: Boolean = false,
 )
 
 class CloudViewModel(application: Application) : AndroidViewModel(application) {
     private val service = CloudShareService()
     private val engine = (application as PackageDockApplication).downloadEngine
+    private val credentialStore = CloudCredentialStore(application)
     private val _state = MutableStateFlow(CloudUiState())
     val state: StateFlow<CloudUiState> = _state.asStateFlow()
 
     fun onInputChange(value: String) {
         val platform = service.recognize(value)
-        _state.update {
-            it.copy(
+        _state.update { current ->
+            val saved = platform?.let(credentialStore::get)
+            val platformChanged = platform != current.detectedPlatform
+            val loadSaved = platform != null && !saved.isNullOrBlank() && (platformChanged || current.cookie.isBlank())
+            current.copy(
                 input = value,
                 detectedPlatform = platform,
+                cookie = if (loadSaved) saved.orEmpty() else current.cookie,
+                credentialSaved = !saved.isNullOrBlank(),
+                saveCredential = if (platformChanged) false else current.saveCredential,
                 error = if (value.isBlank() || platform != null) null else "还没有识别到网盘分享链接",
-                notice = null,
+                notice = if (loadSaved) "已加载本机加密保存的${platform?.displayName}凭证" else null,
             )
         }
     }
 
     fun onCookieChange(value: String) {
-        _state.update { it.copy(cookie = value, notice = null) }
+        _state.update { it.copy(cookie = value, notice = null, saveCredential = false) }
+    }
+
+    fun setSaveCredential(enabled: Boolean) {
+        _state.update { it.copy(saveCredential = enabled) }
+    }
+
+    fun clearSavedCredential() {
+        val platform = _state.value.detectedPlatform ?: return
+        credentialStore.clear(platform)
+        _state.update {
+            it.copy(
+                cookie = "",
+                credentialSaved = false,
+                saveCredential = false,
+                notice = "已清除本机保存的${platform.displayName}凭证",
+            )
+        }
     }
 
     fun openShare() {
         val snapshot = _state.value
         if (snapshot.input.isBlank() || snapshot.isWorking) return
+        if (snapshot.saveCredential && snapshot.cookie.isNotBlank()) {
+            snapshot.detectedPlatform?.let { platform ->
+                runCatching { credentialStore.save(platform, snapshot.cookie) }
+                    .onSuccess { _state.update { it.copy(credentialSaved = true, saveCredential = false) } }
+            }
+        }
         viewModelScope.launch {
             _state.update { it.copy(isWorking = true, error = null, notice = null) }
             val openedResult = service.open(snapshot.input, snapshot.cookie)
@@ -97,7 +130,13 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closeShare() {
         _state.update {
-            CloudUiState(input = it.input, cookie = it.cookie, detectedPlatform = it.detectedPlatform)
+            CloudUiState(
+                input = it.input,
+                cookie = it.cookie,
+                detectedPlatform = it.detectedPlatform,
+                credentialSaved = it.credentialSaved,
+                saveCredential = it.saveCredential,
+            )
         }
     }
 

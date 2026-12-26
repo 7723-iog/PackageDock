@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -51,6 +52,8 @@ fun CloudScreen(
             state = state,
             onInputChange = viewModel::onInputChange,
             onCookieChange = viewModel::onCookieChange,
+            onSaveCredentialChange = viewModel::setSaveCredential,
+            onClearSavedCredential = viewModel::clearSavedCredential,
             onOpen = viewModel::openShare,
         )
     } else {
@@ -69,6 +72,8 @@ private fun CloudInput(
     state: CloudUiState,
     onInputChange: (String) -> Unit,
     onCookieChange: (String) -> Unit,
+    onSaveCredentialChange: (Boolean) -> Unit,
+    onClearSavedCredential: () -> Unit,
     onOpen: () -> Unit,
 ) {
     Column(
@@ -102,9 +107,27 @@ private fun CloudInput(
             onValueChange = onCookieChange,
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
-            label = { Text("可选 Cookie / Token（123 用 authorToken，139 用 Cookie；仅内存）") },
+            label = { Text("可选 Cookie / Token（123 authorToken、139 Cookie；默认仅内存）") },
             visualTransformation = PasswordVisualTransformation(),
         )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Checkbox(
+                checked = state.saveCredential || state.credentialSaved,
+                onCheckedChange = onSaveCredentialChange,
+                enabled = !state.credentialSaved && state.cookie.isNotBlank() && state.detectedPlatform != null && state.detectedPlatform != SharePlatform.GITHUB,
+            )
+            Text(
+                text = if (state.credentialSaved) "本机已有加密凭证（Android Keystore）" else "加密保存到本机（可选，Android Keystore）",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.weight(1f),
+            )
+            if (state.credentialSaved) {
+                TextButton(onClick = onClearSavedCredential) { Text("清除") }
+            }
+        }
         state.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
         Button(onClick = onOpen, enabled = !state.isWorking && state.input.isNotBlank()) {
             if (state.isWorking) {
