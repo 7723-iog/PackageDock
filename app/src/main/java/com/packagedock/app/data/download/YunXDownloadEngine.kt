@@ -109,7 +109,11 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
     override suspend fun pause(taskId: Long) {
         val record = dao.getById(taskId) ?: return
         if (record.phase in TERMINAL_PHASES) return
-        dao.updatePhase(taskId, DownloadPhase.PAUSED.name, updatedAt = now())
+        val marked = dao.pauseIfActive(taskId, now())
+        if (marked == 0) {
+            val latest = dao.getById(taskId)
+            if (latest?.phase in TERMINAL_PHASES) return
+        }
         val job = jobs[taskId]
         if (job != null) {
             job.cancel()
@@ -129,8 +133,8 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
 
     override suspend fun cancel(taskId: Long) {
         val record = dao.getById(taskId) ?: return
-        if (record.phase == DownloadPhase.COMPLETED.name) return
-        dao.updatePhase(taskId, DownloadPhase.CANCELED.name, updatedAt = now())
+        if (record.phase in TERMINAL_PHASES) return
+        if (dao.cancelIfNotCompleted(taskId, now()) == 0) return
         val job = jobs[taskId]
         job?.cancel()
         runCatching { job?.join() }
@@ -191,7 +195,10 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
                 if (dao.getById(taskId)?.phase == DownloadPhase.CANCELED.name) return@withContext
                 dao.markVerifying(taskId, total.coerceAtLeast(0), total.takeIf { it > 0 }, now())
                 val (artifactName, size, sha256) = finalizeArtifact(taskId, record, total)
-                dao.markCompleted(taskId, size, sha256, artifactName, now())
+                val published = dao.markCompleted(taskId, size, sha256, artifactName, now())
+                if (published == 0) {
+                    artifactDir(taskId).deleteRecursively()
+                }
                 liveBytes.updateMap(taskId, null)
             }
         } catch (cancel: CancellationException) {
@@ -205,6 +212,16 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
         } catch (failure: DownloadFailure) {
             if (dao.getById(taskId)?.phase != DownloadPhase.CANCELED.name) {
                 dao.updatePhase(taskId, DownloadPhase.FAILED.name, failure.code, failure.message, now())
+            }
+        } catch (error: IOException) {
+            if (dao.getById(taskId)?.phase != DownloadPhase.CANCELED.name) {
+                dao.updatePhase(
+                    taskId,
+                    DownloadPhase.FAILED.name,
+                    "NETWORK",
+                    "无法连接下载服务器，请检查网络后重试",
+                    now(),
+                )
             }
         } catch (error: Exception) {
             if (dao.getById(taskId)?.phase != DownloadPhase.CANCELED.name) {
@@ -382,7 +399,7 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
                 lengths.set(index, current.coerceAtMost(expectedLength))
                 attempt++
                 if (attempt > MAX_CHUNK_ATTEMPTS) throw DownloadFailure("NETWORK", "分片下载多次失败，请稍后重试")
-                delay(250L * attempt)
+                delay(retryDelayMillis(attempt))
             }
         }
     }
@@ -461,7 +478,7 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
             } catch (error: IOException) {
                 attempt++
                 if (attempt > MAX_CHUNK_ATTEMPTS) throw DownloadFailure("NETWORK", "下载多次失败，请重试")
-                delay(300L * attempt)
+                delay(retryDelayMillis(attempt))
             }
         }
     }
@@ -624,6 +641,11 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
     private fun workDir(taskId: Long): File = File(appContext.filesDir, "download-work/$taskId")
     private fun artifactDir(taskId: Long): File = File(appContext.filesDir, "artifacts/$taskId")
 
+    private fun retryDelayMillis(attempt: Int): Long {
+        val shift = (attempt - 1).coerceIn(0, 4)
+        return minOf(4_000L, 300L * (1L shl shift))
+    }
+
     private fun httpFailure(code: Int): DownloadFailure = when (code) {
         401, 403 -> DownloadFailure("HTTP_$code", "下载地址被拒绝或已过期")
         404, 410 -> DownloadFailure("HTTP_$code", "下载文件不存在或链接已失效")
@@ -684,7 +706,7 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
         const val DEFAULT_CHUNK_SIZE = 1024L * 1024L
         const val MAX_CHUNKS = 2048L
         const val MAX_PARALLEL_CHUNKS = 4
-        const val MAX_CHUNK_ATTEMPTS = 4
+        const val MAX_CHUNK_ATTEMPTS = 8
         const val BUFFER_SIZE = 64 * 1024
         const val SAFETY_MARGIN_BYTES = 32L * 1024L * 1024L
         const val PROGRESS_EMIT_INTERVAL_MS = 150L

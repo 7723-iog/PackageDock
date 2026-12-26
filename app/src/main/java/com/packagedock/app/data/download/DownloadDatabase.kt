@@ -49,6 +49,12 @@ interface DownloadTaskDao {
     @Query("UPDATE download_tasks SET phase = :phase, errorCode = :errorCode, errorMessage = :errorMessage, updatedAt = :updatedAt WHERE id = :id")
     suspend fun updatePhase(id: Long, phase: String, errorCode: String? = null, errorMessage: String? = null, updatedAt: Long)
 
+    @Query("UPDATE download_tasks SET phase = 'PAUSED', updatedAt = :now WHERE id = :id AND phase NOT IN ('COMPLETED','CANCELED','PAUSED')")
+    suspend fun pauseIfActive(id: Long, now: Long): Int
+
+    @Query("UPDATE download_tasks SET phase = 'CANCELED', updatedAt = :now WHERE id = :id AND phase NOT IN ('COMPLETED','CANCELED')")
+    suspend fun cancelIfNotCompleted(id: Long, now: Long): Int
+
     @Query("UPDATE download_tasks SET phase = 'PAUSED', updatedAt = :now WHERE phase IN ('QUEUED','RUNNING','VERIFYING')")
     suspend fun markInterruptedAsPaused(now: Long)
 
@@ -58,8 +64,8 @@ interface DownloadTaskDao {
     @Query("UPDATE download_tasks SET phase = 'VERIFYING', downloadedBytes = :downloadedBytes, totalBytes = :totalBytes, updatedAt = :now WHERE id = :id AND phase NOT IN ('CANCELED')")
     suspend fun markVerifying(id: Long, downloadedBytes: Long, totalBytes: Long?, now: Long)
 
-    @Query("UPDATE download_tasks SET phase = 'COMPLETED', downloadedBytes = :size, totalBytes = :size, actualSha256Hex = :sha256, artifactId = :artifactId, errorCode = NULL, errorMessage = NULL, updatedAt = :now WHERE id = :id")
-    suspend fun markCompleted(id: Long, size: Long, sha256: String, artifactId: String, now: Long)
+    @Query("UPDATE download_tasks SET phase = 'COMPLETED', downloadedBytes = :size, totalBytes = :size, actualSha256Hex = :sha256, artifactId = :artifactId, errorCode = NULL, errorMessage = NULL, updatedAt = :now WHERE id = :id AND phase != 'CANCELED'")
+    suspend fun markCompleted(id: Long, size: Long, sha256: String, artifactId: String, now: Long): Int
 
     @Query("DELETE FROM download_tasks WHERE id = :id")
     suspend fun deleteById(id: Long)

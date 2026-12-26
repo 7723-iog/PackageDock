@@ -152,15 +152,21 @@ class GitHubViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             _state.update { it.copy(enqueueingAssetId = asset.id, downloadNotice = null) }
             val result = runCatching {
+                val useApiAssetEndpoint = asset.downloadUrl.isNotBlank()
                 downloadEngine.enqueue(
-                    DownloadRequest(
+                    request = DownloadRequest(
                         sourceKey = "github:${asset.id}",
                         sourceKind = "github",
-                        url = asset.browserDownloadUrl,
+                        url = if (useApiAssetEndpoint) asset.downloadUrl else asset.browserDownloadUrl,
                         displayName = asset.name,
                         expectedSizeBytes = asset.size.takeIf { it > 0 },
                         expectedSha256Hex = asset.digest,
-                    )
+                    ),
+                    transientHeaders = if (useApiAssetEndpoint) {
+                        mapOf("Accept" to "application/octet-stream")
+                    } else {
+                        emptyMap()
+                    },
                 )
             }
             _state.update {
