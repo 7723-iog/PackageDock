@@ -15,8 +15,21 @@ object ApkAssetSelector {
     fun select(assets: List<ReleaseAsset>, deviceAbis: List<String>): AssetSelection {
         val candidates = mutableListOf<ApkAssetCandidate>()
         val excluded = mutableListOf<ReleaseAsset>()
+        val duplicates = mutableListOf<ReleaseAsset>()
+        val seen = mutableSetOf<String>()
 
         assets.forEach { asset ->
+            val duplicateKey = buildString {
+                append(asset.name.lowercase())
+                append('|')
+                append(asset.size)
+                append('|')
+                append(asset.digest?.lowercase().orEmpty())
+            }
+            if (!seen.add(duplicateKey)) {
+                duplicates += asset
+                return@forEach
+            }
             val lower = asset.name.lowercase()
             when {
                 !lower.endsWith(".apk") -> excluded += asset
@@ -40,7 +53,7 @@ object ApkAssetSelector {
                 { it.asset.size },
             )
         )
-        return AssetSelection(sorted, excluded)
+        return AssetSelection(sorted, excluded, duplicates)
     }
 
     private fun classifyApk(

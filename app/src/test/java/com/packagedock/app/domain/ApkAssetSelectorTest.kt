@@ -62,6 +62,16 @@ class ApkAssetSelectorTest {
     }
 
     @Test
+    fun `deduplicates identical apk assets`() {
+        val first = asset("app.apk")
+        val duplicate = first.copy(id = first.id + 1)
+        val result = ApkAssetSelector.select(listOf(first, duplicate), listOf("arm64-v8a"))
+
+        assertEquals(1, result.candidates.size)
+        assertEquals(listOf(duplicate), result.duplicates)
+    }
+
+    @Test
     fun `unknown filename stays unknown until post download inspection`() {
         val result = ApkAssetSelector.select(listOf(asset("app-release.apk")), listOf("arm64-v8a"))
         val candidate = result.candidates.single()

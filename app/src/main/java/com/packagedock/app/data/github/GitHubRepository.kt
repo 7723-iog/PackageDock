@@ -23,6 +23,8 @@ class GitHubRepository(
 
     fun hasToken(): Boolean = tokenStore.hasToken()
 
+    fun token(): String? = tokenStore.getToken()
+
     fun saveToken(token: String) = tokenStore.saveToken(token)
 
     fun clearToken() = tokenStore.clear()

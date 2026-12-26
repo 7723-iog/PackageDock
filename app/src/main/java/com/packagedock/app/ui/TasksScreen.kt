@@ -1,5 +1,10 @@
 package com.packagedock.app.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -21,9 +26,15 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -40,6 +51,27 @@ fun TasksScreen(viewModel: TasksViewModel = viewModel()) {
     val tasks by viewModel.tasks.collectAsStateWithLifecycle()
     val inspection by viewModel.inspection.collectAsStateWithLifecycle()
     val installOutcome by viewModel.installOutcome.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    var notificationAsked by rememberSaveable { mutableStateOf(false) }
+    val notificationPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { }
+    val hasActiveTask = tasks.any {
+        it.phase == DownloadPhase.QUEUED ||
+            it.phase == DownloadPhase.RUNNING ||
+            it.phase == DownloadPhase.VERIFYING
+    }
+    LaunchedEffect(hasActiveTask) {
+        if (hasActiveTask &&
+            !notificationAsked &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationAsked = true
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
     Column(modifier = Modifier.fillMaxSize()) {
         Text(
             "下载任务",
@@ -67,7 +99,7 @@ fun TasksScreen(viewModel: TasksViewModel = viewModel()) {
                         onResume = { viewModel.resume(task.id) },
                         onRetry = { viewModel.retry(task.id) },
                         onCancel = { viewModel.cancel(task.id) },
-                        onDelete = { viewModel.delete(task.id) },
+                        onDelete = { viewModel.delete(task) },
                         onInspect = { viewModel.inspect(task) },
                     )
                 }
@@ -118,7 +150,19 @@ private fun TaskCard(
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(task.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             Text(
-                text = phaseLabel(task),
+                text = buildString {
+                    append(phaseLabel(task))
+                    if (task.phase == DownloadPhase.RUNNING && task.bytesPerSecond > 0L) {
+                        append(" · ")
+                        append(formatBytes(task.bytesPerSecond))
+                        append("/s")
+                    }
+                    if (task.phase == DownloadPhase.RUNNING && task.connectionCount > 1) {
+                        append(" · ")
+                        append(task.connectionCount)
+                        append(" 线程")
+                    }
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = if (task.phase == DownloadPhase.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -149,7 +193,10 @@ private fun TaskCard(
                         OutlinedButton(onClick = onDelete) { Text("删除") }
                     }
                     DownloadPhase.CANCELED -> OutlinedButton(onClick = onDelete) { Text("删除") }
-                    DownloadPhase.COMPLETED -> Button(onClick = onInspect) { Text("校验体检与安装") }
+                    DownloadPhase.COMPLETED -> {
+                        Button(onClick = onInspect) { Text("校验体检与安装") }
+                        OutlinedButton(onClick = onDelete) { Text("删除") }
+                    }
                 }
             }
         }
@@ -188,6 +235,7 @@ private fun InspectionDialog(
                 InfoLine("签名证书 SHA-256", report.signerSha256 ?: "无法读取；安装时仍由系统校验")
                 InfoLine("权限", if (report.permissions.isEmpty()) "未声明权限" else "${report.permissions.size} 项（危险权限 ${report.dangerousPermissions.size} 项）")
                 report.dangerousPermissions.takeIf { it.isNotEmpty() }?.let { InfoLine("危险权限", it.joinToString()) }
+                report.permissions.takeIf { it.isNotEmpty() }?.let { InfoLine("权限列表", it.joinToString()) }
                 report.blockers.forEach { Text("阻断：$it", color = MaterialTheme.colorScheme.error) }
                 report.warnings.forEach { Text("提示：$it") }
                 report.facts.forEach { Text("事实：$it", style = MaterialTheme.typography.bodySmall) }

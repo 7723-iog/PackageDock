@@ -33,6 +33,8 @@ data class DownloadTask(
     val artifactId: String?,
     val errorCode: String?,
     val errorMessage: String?,
+    val bytesPerSecond: Long = 0L,
+    val connectionCount: Int = 0,
     val createdAt: Long,
     val updatedAt: Long,
 ) {

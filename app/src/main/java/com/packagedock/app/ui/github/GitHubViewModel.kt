@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.packagedock.app.PackageDockApplication
 import com.packagedock.app.data.github.GitHubRepository
+import com.packagedock.app.data.settings.SearchHistoryStore
 import com.packagedock.app.domain.ApkAssetSelector
 import com.packagedock.app.domain.download.DownloadRequest
 import com.packagedock.app.domain.model.ApkAssetCandidate
@@ -36,6 +37,7 @@ data class GitHubUiState(
     val releaseFromCache: Boolean = false,
     val releaseError: AppError? = null,
     val tokenConfigured: Boolean = false,
+    val searchHistory: List<String> = emptyList(),
     val showTokenDialog: Boolean = false,
     val enqueueingAssetId: Long? = null,
     val downloadNotice: String? = null,
@@ -43,10 +45,16 @@ data class GitHubUiState(
 
 class GitHubViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = GitHubRepository(application)
+    private val searchHistoryStore = SearchHistoryStore(application)
     private val downloadEngine = (application as PackageDockApplication).downloadEngine
     private val deviceAbis: List<String> = Build.SUPPORTED_ABIS.toList()
 
-    private val _state = MutableStateFlow(GitHubUiState(tokenConfigured = repository.hasToken()))
+    private val _state = MutableStateFlow(
+        GitHubUiState(
+            tokenConfigured = repository.hasToken(),
+            searchHistory = searchHistoryStore.load(),
+        ),
+    )
     val state: StateFlow<GitHubUiState> = _state.asStateFlow()
 
     private var searchJob: Job? = null
@@ -62,6 +70,7 @@ class GitHubViewModel(application: Application) : AndroidViewModel(application) 
             _state.update { it.copy(searchError = AppError(com.packagedock.app.domain.model.AppErrorKind.INVALID_RESPONSE, "请输入关键词", "例如应用名、仓库名或包名。")) }
             return
         }
+        _state.update { it.copy(searchHistory = searchHistoryStore.add(query)) }
         searchJob?.cancel()
         searchJob = viewModelScope.launch {
             _state.update {
@@ -88,6 +97,16 @@ class GitHubViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
         }
+    }
+
+    fun searchFromHistory(query: String) {
+        if (query.isBlank()) return
+        _state.update { it.copy(query = query) }
+        search()
+    }
+
+    fun clearSearchHistory() {
+        _state.update { it.copy(searchHistory = searchHistoryStore.clear()) }
     }
 
     fun openRepository(repo: RepositorySummary) {
@@ -153,6 +172,12 @@ class GitHubViewModel(application: Application) : AndroidViewModel(application) 
             _state.update { it.copy(enqueueingAssetId = asset.id, downloadNotice = null) }
             val result = runCatching {
                 val useApiAssetEndpoint = asset.downloadUrl.isNotBlank()
+                val headers = buildMap {
+                    if (useApiAssetEndpoint) put("Accept", "application/octet-stream")
+                    repository.token()?.takeIf { it.isNotBlank() }?.let { token ->
+                        put("Authorization", "Bearer ${token.trim()}")
+                    }
+                }
                 downloadEngine.enqueue(
                     request = DownloadRequest(
                         sourceKey = "github:${asset.id}",
@@ -162,11 +187,7 @@ class GitHubViewModel(application: Application) : AndroidViewModel(application) 
                         expectedSizeBytes = asset.size.takeIf { it > 0 },
                         expectedSha256Hex = asset.digest,
                     ),
-                    transientHeaders = if (useApiAssetEndpoint) {
-                        mapOf("Accept" to "application/octet-stream")
-                    } else {
-                        emptyMap()
-                    },
+                    transientHeaders = headers,
                 )
             }
             _state.update {

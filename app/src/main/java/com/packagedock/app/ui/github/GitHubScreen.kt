@@ -12,11 +12,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.StarOutline
@@ -61,6 +62,8 @@ fun GitHubScreen(
     onCloseRepository: () -> Unit,
     onDownload: (ApkAssetCandidate) -> Unit,
     onOpenTokenDialog: () -> Unit,
+    onSearchHistory: (String) -> Unit = {},
+    onClearSearchHistory: () -> Unit = {},
 ) {
     val selected = state.selectedRepo
     if (selected == null) {
@@ -70,6 +73,8 @@ fun GitHubScreen(
             onSearch = onSearch,
             onOpenRepository = onOpenRepository,
             onOpenTokenDialog = onOpenTokenDialog,
+            onSearchHistory = onSearchHistory,
+            onClearSearchHistory = onClearSearchHistory,
         )
     } else {
         RepositoryContent(
@@ -88,6 +93,8 @@ private fun SearchContent(
     onSearch: (Boolean) -> Unit,
     onOpenRepository: (RepositorySummary) -> Unit,
     onOpenTokenDialog: () -> Unit,
+    onSearchHistory: (String) -> Unit,
+    onClearSearchHistory: () -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         OutlinedTextField(
@@ -128,6 +135,35 @@ private fun SearchContent(
                 Icon(Icons.Outlined.Key, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.size(6.dp))
                 Text(if (state.tokenConfigured) "Token 设置" else "配置 Token")
+            }
+        }
+
+        if (state.searchHistory.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 8.dp, top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "最近搜索",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onClearSearchHistory) { Text("清空") }
+            }
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(state.searchHistory) { query ->
+                    AssistChip(
+                        onClick = { onSearchHistory(query) },
+                        label = { Text(query) },
+                    )
+                }
             }
         }
 
@@ -215,7 +251,7 @@ private fun RepositoryContent(
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack) {
-                    Icon(Icons.Outlined.ArrowBack, contentDescription = "返回")
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
                 }
                 Column {
                     Text(repo.fullName, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
@@ -274,6 +310,27 @@ private fun RepositoryContent(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        if (selection.eligibleCount > 1) {
+                            Text(
+                                "此 Release 有 ${selection.eligibleCount} 个可用 APK 候选，请按 ABI / 包类型选择；MVP 不支持 split 合并安装。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (selection.splitCount > 0) {
+                            Text(
+                                "发现 ${selection.splitCount} 个 split 组件，已标记为不支持下载。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                        if (selection.duplicates.isNotEmpty()) {
+                            Text(
+                                "已忽略 ${selection.duplicates.size} 个重复资产（同名、同大小、同摘要）。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                     items(selection.candidates, key = { it.asset.id }) { candidate ->
                         CandidateCard(
@@ -322,7 +379,10 @@ private fun CandidateCard(
                 )
                 AssistChip(onClick = {}, label = { Text(label) })
             }
-            Text("${formatBytes(candidate.asset.size)} · ${candidate.reason}", style = MaterialTheme.typography.bodySmall)
+            Text(
+                "${formatBytes(candidate.asset.size)} · 更新 ${candidate.asset.displayUpdatedDate} · ${candidate.reason}",
+                style = MaterialTheme.typography.bodySmall,
+            )
             Text(
                 text = when {
                     candidate.asset.digest != null -> "GitHub 已提供 SHA-256 摘要：${candidate.asset.digest}"

@@ -7,9 +7,13 @@ This project adapts selected source files from YunX.
 - Upstream license: GNU Affero General Public License v3.0 or later
 - License copy: repository root `LICENSE`
 
-## Adapted downloader
+## Embedded YunX downloader
 
-`YunXDownloadEngine.kt` is a substantial rewrite based on YunX's built-in Range/chunk downloader design and audit. It retains the AGPL notice and adds fixed boundaries, strict Content-Range validation, durable size/validator checkpoints, exact chunk-length checks, final SHA-256 verification, atomic publication and foreground execution. It does not include Gopeed, Baidu P2P, HLS/DASH, MediaStore, cloud-drive upload, or YunX UI/diagnostics.
+`app/src/main/java/com/yunx/app/data/download/ChunkDownloader.kt` and `HttpRangePolicy.kt` are copied from the audited YunX commit and retain their AGPL headers. PackageDock modifications are limited to using its own `YunXChunkRuntime` dispatcher, quiet no-op logging, plain Chinese error strings, and exposing last HTTP 401/403/404/410 status for the cloud-link refresh policy. No Gopeed, Baidu P2P, HLS/DASH, MediaStore, upload, or YunX UI is included.
+
+`YunXChunkRuntime.kt` and `YunXChunkPlanner.kt` are PackageDock adaptations of YunX's heap-based in-flight budget, 32-worker default, 256 KB minimum chunking, 512-chunk cap and Xunlei 8-connection cap.
+
+`YunXDownloadEngine.kt` embeds that transport in PackageDock's APK task model: parallel work-stealing chunks, slow-connection preemption/call cancellation, HTTP/1.1 download client, durable size/validator checkpoints, exact chunk-length checks, final SHA-256 verification, atomic publication, foreground execution, queued task concurrency and network-recovery retry.
 
 ## Copied/adapted share-link core
 
@@ -46,3 +50,5 @@ Generated compatibility shims in `com.yunx.app.{R,util}` exist only to avoid pul
 
 - `data/network/LanzouApi.kt` and `data/repository/LanzouResolveRepository.kt`: modified on 2026-12-27 so single-file Lanzou shares whose HTML `<title>` is the generic value `文件` can resolve the real filename from the download `inf` field during listing, cache that single link for the immediate download request, and present the correct APK name/size. Both files retain their AGPL notices and modification notes.
 - `YunXDownloadEngine.kt`: extended on 2026-12-27 with `CloudTaskReference` refresh hooks, process-restart auto-resume policy, one-shot reactive refresh on 401/403/404/410, cancellation-safe phase guards, and non-persistence of signed cloud URLs/request headers. Cloud reference serialization and the resolver/refresh policy are PackageDock-original code (AGPL-3.0-or-later).
+
+- `data/download/ChunkDownloader.kt`, `HttpRangePolicy.kt`, `YunXChunkRuntime.kt`, `YunXChunkPlanner.kt` and `YunXDownloadEngine.kt`: embedded in PackageDock on 2026-12-27 to replace the previous 4-connection simplified loop with YunX's actual chunk transport and scheduling model (32 workers, 256 KB work-stealing chunks, slow-connection preemption, HTTP/1.1). Upstream copyright and AGPL notices are preserved and PackageDock modifications are marked in the headers.

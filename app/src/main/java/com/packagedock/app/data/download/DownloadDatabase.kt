@@ -46,6 +46,12 @@ interface DownloadTaskDao {
     @Query("SELECT * FROM download_tasks WHERE phase = 'PAUSED'")
     suspend fun getPaused(): List<DownloadTaskEntity>
 
+    @Query("SELECT * FROM download_tasks WHERE phase = 'QUEUED' ORDER BY createdAt ASC LIMIT :limit")
+    suspend fun getQueued(limit: Int): List<DownloadTaskEntity>
+
+    @Query("SELECT * FROM download_tasks WHERE phase = 'FAILED' AND errorCode = :code ORDER BY createdAt ASC")
+    suspend fun getFailedByCode(code: String): List<DownloadTaskEntity>
+
     @Query("SELECT * FROM download_tasks WHERE phase IN ('QUEUED','RUNNING','VERIFYING')")
     suspend fun getActive(): List<DownloadTaskEntity>
 
@@ -78,7 +84,7 @@ interface DownloadTaskDao {
     suspend fun deleteById(id: Long)
 }
 
-@Database(entities = [DownloadTaskEntity::class], version = 2, exportSchema = false)
+@Database(entities = [DownloadTaskEntity::class], version = 2, exportSchema = true)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun downloadTaskDao(): DownloadTaskDao
 

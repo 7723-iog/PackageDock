@@ -1,56 +1,72 @@
 /*
- * PackageDock download adaptation based on the Range/chunk design of YunX.
+ * PackageDock download engine built on YunX's ChunkDownloader and scheduling design.
  * YunX (云析) Copyright (C) 2026 CYQawa, licensed under AGPL-3.0-or-later.
- * Modified for PackageDock on 2026-12-26: fixed chunk boundaries, strict Content-Range
- * checks, durable checkpoints, final SHA-256 verification and atomic publication.
+ * Modified for PackageDock on 2026-12-26 and 2026-12-27: embedded upstream
+ * ChunkDownloader, 32-connection work stealing, slow-connection preemption,
+ * HTTP/1.1 download client, durable checkpoints, final SHA-256 verification,
+ * atomic publication and cloud-task reference refresh.
  */
 package com.packagedock.app.data.download
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkRequest
 import com.packagedock.app.data.cloud.CloudDownloadResolver
 import com.packagedock.app.data.cloud.CloudResolveException
 import com.packagedock.app.data.cloud.CloudShareService
 import com.packagedock.app.data.settings.CloudCredentialStore
+import com.packagedock.app.data.settings.TokenStore
 import com.packagedock.app.domain.download.CloudTaskReference
 import com.packagedock.app.domain.download.DownloadEngine
 import com.packagedock.app.domain.download.DownloadPhase
 import com.packagedock.app.domain.download.DownloadRequest
 import com.packagedock.app.domain.download.DownloadTask
+import com.yunx.app.data.download.ChunkDownloader
+import com.yunx.app.data.download.ChunkResult
+import com.yunx.app.data.download.YunXChunkPlanner
+import com.yunx.app.data.download.YunXChunkRuntime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
-import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.util.Properties
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicLongArray
-import kotlin.math.ceil
-import kotlin.math.max
 
 class YunXDownloadEngine(context: Context) : DownloadEngine {
     private val appContext = context.applicationContext
@@ -60,25 +76,46 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
     private val transientHeaders = ConcurrentHashMap<Long, Map<String, String>>()
     private val transientUrls = ConcurrentHashMap<Long, String>()
     private val freshlyResolvedCloudTasks = ConcurrentHashMap.newKeySet<Long>()
+    private val queuePumpMutex = Mutex()
     private val liveBytes = MutableStateFlow<Map<Long, Long>>(emptyMap())
+    private val liveStats = MutableStateFlow<Map<Long, LiveDownloadStats>>(emptyMap())
     private val progressEmitAt = ConcurrentHashMap<Long, Long>()
+    private val downloadDispatcher = Dispatcher().apply {
+        maxRequests = HTTP_MAX_REQUESTS
+        maxRequestsPerHost = HTTP_MAX_REQUESTS
+    }
     private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
-        .writeTimeout(45, TimeUnit.SECONDS)
+        .dispatcher(downloadDispatcher)
+        .connectionPool(ConnectionPool(8, 1, TimeUnit.MINUTES))
+        .protocols(listOf(Protocol.HTTP_1_1))
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
+    private val inflightLimiter = Semaphore(YunXChunkRuntime.MAX_INFLIGHT_CHUNKS)
+    private val chunkDownloader = ChunkDownloader { client }
     private val credentialStore = CloudCredentialStore(appContext)
+    private val tokenStore = TokenStore(appContext)
     private val cloudResolver = CloudDownloadResolver(
         gateway = CloudShareService(),
         credentialProvider = { platform -> credentialStore.getForRequest(platform) },
         savedCredentialProvider = { platform -> credentialStore.get(platform) },
     )
 
-    override val tasks: StateFlow<List<DownloadTask>> = combine(dao.observeAll(), liveBytes) { rows, live ->
-        rows.map { entity -> entity.toDomain(live[entity.id] ?: entity.downloadedBytes) }
+    override val tasks: StateFlow<List<DownloadTask>> = combine(
+        dao.observeAll(),
+        liveBytes,
+        liveStats,
+    ) { rows, live, stats ->
+        rows.map { entity ->
+            entity.toDomain(
+                downloaded = live[entity.id] ?: entity.downloadedBytes,
+                stats = stats[entity.id],
+            )
+        }
     }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     init {
@@ -141,13 +178,26 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
             }
             if (autoResumeIds.isNotEmpty()) {
                 DownloadForegroundService.start(appContext)
-                autoResumeIds.forEach(::startTask)
+                pumpQueue()
             }
         }
+        registerNetworkRecovery()
     }
 
     override suspend fun enqueue(request: DownloadRequest, transientHeaders: Map<String, String>): Long {
         require(request.url.startsWith("https://")) { "仅允许 HTTPS 下载来源" }
+        val normalizedName = sanitizeFileName(request.displayName)
+        require(normalizedName.endsWith(".apk", ignoreCase = true)) { "仅允许下载 APK 文件" }
+        require(!isSplitApkName(normalizedName)) { "MVP 不支持 split APK 直接下载" }
+        require(request.sourceKind == "github" || request.sourceKind.startsWith("cloud:")) {
+            "不允许的下载来源"
+        }
+        if (request.sourceKind == "github") {
+            require(
+                request.url.startsWith("https://api.github.com/repos/") &&
+                    request.url.contains("/releases/assets/"),
+            ) { "仅允许 GitHub Release Asset 下载" }
+        }
         request.cloudReference?.let { reference ->
             require(reference.isValid()) { "网盘任务引用无效" }
         }
@@ -177,7 +227,7 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
             this.transientHeaders[id] = transientHeaders.toMap()
         }
         DownloadForegroundService.start(appContext)
-        startTask(id)
+        pumpQueue()
         return id
     }
 
@@ -205,7 +255,7 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
         transientHeaders.remove(taskId)
         dao.updatePhase(taskId, DownloadPhase.QUEUED.name, updatedAt = now())
         DownloadForegroundService.start(appContext)
-        startTask(taskId)
+        pumpQueue()
     }
 
     override suspend fun retry(taskId: Long) = resume(taskId)
@@ -222,6 +272,7 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
         runCatching { job?.join() }
         withContext(Dispatchers.IO) { workDir(taskId).deleteRecursively() }
         liveBytes.updateMap(taskId, null)
+        liveStats.updateMap(taskId, null)
     }
 
     override suspend fun delete(taskId: Long, deleteArtifact: Boolean) {
@@ -233,6 +284,7 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
         transientUrls.remove(taskId)
         freshlyResolvedCloudTasks.remove(taskId)
         liveBytes.updateMap(taskId, null)
+        liveStats.updateMap(taskId, null)
         withContext(Dispatchers.IO) {
             workDir(taskId).deleteRecursively()
             if (deleteArtifact) artifactDir(taskId).deleteRecursively()
@@ -248,12 +300,45 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
         }
     }
 
-    private fun startTask(taskId: Long) {
+    private fun startTaskNow(taskId: Long) {
         if (jobs[taskId]?.isActive == true) return
         val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) { execute(taskId) }
         jobs[taskId] = job
         job.invokeOnCompletion { jobs.remove(taskId, job) }
         job.start()
+    }
+
+    private fun pumpQueue() {
+        scope.launch {
+            queuePumpMutex.withLock {
+                val activeCount = jobs.values.count { it.isActive }
+                val slots = MAX_ACTIVE_TASKS - activeCount
+                if (slots <= 0) return@withLock
+                val queued = dao.getQueued(slots)
+                queued.forEach { task -> startTaskNow(task.id) }
+            }
+        }
+    }
+
+    private fun registerNetworkRecovery() {
+        val manager = appContext.getSystemService(ConnectivityManager::class.java) ?: return
+        val request = NetworkRequest.Builder()
+            .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                scope.launch {
+                    val failed = dao.getFailedByCode("NETWORK")
+                    if (failed.isEmpty()) return@launch
+                    failed.forEach { task ->
+                        dao.updatePhase(task.id, DownloadPhase.QUEUED.name, updatedAt = now())
+                    }
+                    DownloadForegroundService.start(appContext)
+                    pumpQueue()
+                }
+            }
+        }
+        runCatching { manager.registerNetworkCallback(request, callback) }
     }
 
     private suspend fun execute(taskId: Long) {
@@ -274,7 +359,7 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
                         if (prepared.record.expectedSizeBytes != null && total > 0 && total != prepared.record.expectedSizeBytes) {
                             throw DownloadFailure("SIZE_MISMATCH", "服务器文件大小与上游记录不一致")
                         }
-                        if (total > 0 && probe.supportsRange) {
+                        if (total > 0) {
                             downloadRanged(taskId, prepared.record, prepared.headers, probe, total)
                         } else {
                             downloadSingleStream(taskId, prepared.record, prepared.headers, total)
@@ -325,11 +410,12 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
         } catch (error: IOException) {
             val latest = dao.getById(taskId)
             if (latest != null && latest.phase in ACTIVE_PHASES) {
+                val noSpace = error.isNoSpaceError()
                 dao.updatePhase(
                     taskId,
                     DownloadPhase.FAILED.name,
-                    "NETWORK",
-                    "无法连接下载服务器，请检查网络后重试",
+                    if (noSpace) "NO_SPACE" else "NETWORK",
+                    if (noSpace) "设备剩余空间不足，请清理空间后重试" else "无法连接下载服务器，请检查网络后重试",
                     now(),
                 )
             }
@@ -348,7 +434,10 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
             freshlyResolvedCloudTasks.remove(taskId)
             transientHeaders.remove(taskId)
             transientUrls.remove(taskId)
+            liveBytes.updateMap(taskId, null)
+            liveStats.updateMap(taskId, null)
             jobs.remove(taskId, currentCoroutineContext()[Job])
+            pumpQueue()
         }
     }
 
@@ -405,44 +494,72 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
             record.url.startsWith("https://api.github.com/repos/") &&
             record.url.contains("/releases/assets/")
         ) {
-            return mapOf("Accept" to "application/octet-stream")
+            val headers = linkedMapOf("Accept" to "application/octet-stream")
+            tokenStore.getToken()?.takeIf { it.isNotBlank() }?.let { token ->
+                headers["Authorization"] = "Bearer ${token.trim()}"
+            }
+            return headers
         }
         return emptyMap()
     }
 
-    private fun probe(url: String, headers: Map<String, String>): ProbeResult {
+    private suspend fun probe(url: String, headers: Map<String, String>): ProbeResult {
+        var lastError: Exception? = null
+        repeat(PROBE_ATTEMPTS) { attempt ->
+            try {
+                return probeOnce(url, headers)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (failure: DownloadFailure) {
+                if (failure.code in RETRYABLE_PROBE_CODES && attempt < PROBE_ATTEMPTS - 1) {
+                    lastError = failure
+                } else {
+                    throw failure
+                }
+            } catch (error: IOException) {
+                if (attempt >= PROBE_ATTEMPTS - 1) throw error
+                lastError = error
+            }
+            delay(retryDelayMillis(attempt + 1))
+        }
+        throw lastError ?: IOException("无法探测下载地址")
+    }
+
+    private suspend fun probeOnce(url: String, headers: Map<String, String>): ProbeResult {
         val requestBuilder = Request.Builder()
             .url(url)
             .header("Accept-Encoding", "identity")
             .header("Range", "bytes=0-0")
             .header("User-Agent", USER_AGENT)
         headers.forEach { (key, value) -> requestBuilder.header(key, value) }
-        client.newCall(requestBuilder.build()).execute().use { response ->
-            val code = response.code
-            if (code == 206) {
-                val total = parseContentRange(response.header("Content-Range"))?.total ?: -1L
-                return ProbeResult(
-                    totalBytes = total.takeIf { it > 0 },
-                    etag = response.header("ETag"),
-                    lastModified = response.header("Last-Modified"),
-                    supportsRange = total > 0,
-                )
+        return withHttpCall(requestBuilder.build()) { response ->
+            if (response.header("Content-Type").orEmpty().contains("text/html", ignoreCase = true)) {
+                throw DownloadFailure("HTTP_403", "下载服务器返回了网页而不是文件，链接可能已过期")
             }
-            if (code == 200) {
-                return ProbeResult(
+            when (val code = response.code) {
+                206 -> {
+                    val range = parseContentRange(response.header("Content-Range"))
+                    if (range == null || range.start != 0L || range.end != 0L) {
+                        throw DownloadFailure("RANGE_MISMATCH", "服务器返回了错误的文件大小")
+                    }
+                    ProbeResult(
+                        totalBytes = range.total.takeIf { it > 0 },
+                        etag = response.header("ETag"),
+                        lastModified = response.header("Last-Modified"),
+                    )
+                }
+                200 -> ProbeResult(
                     totalBytes = response.body?.contentLength()?.takeIf { it > 0 },
                     etag = response.header("ETag"),
                     lastModified = response.header("Last-Modified"),
-                    supportsRange = false,
                 )
-            }
-            if (code == 416) {
-                val total = parseContentRange(response.header("Content-Range"))?.total ?: -1L
-                if (total > 0) {
-                    return ProbeResult(total, response.header("ETag"), response.header("Last-Modified"), supportsRange = true)
+                416 -> {
+                    val total = parseContentRange(response.header("Content-Range"))?.total ?: -1L
+                    if (total <= 0) throw httpFailure(416)
+                    ProbeResult(total, response.header("ETag"), response.header("Last-Modified"))
                 }
+                else -> throw httpFailure(code)
             }
-            throw httpFailure(code)
         }
     }
 
@@ -454,204 +571,343 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
         total: Long,
     ) {
         val dir = workDir(taskId).apply { mkdirs() }
-        val chunkSize = max(DEFAULT_CHUNK_SIZE, ceil(total.toDouble() / MAX_CHUNKS).toLong())
-        val plan = loadOrCreatePlan(dir, total, chunkSize, probe.etag, probe.lastModified)
-        val chunkCount = ceil(total.toDouble() / plan.chunkSize.toDouble()).toInt()
-        val lengths = AtomicLongArray(chunkCount)
-        for (index in 0 until chunkCount) {
+        val requestedWorkers = YunXChunkPlanner.workerCountFor(record.url, headers)
+        val planned = YunXChunkPlanner.planFor(total, requestedWorkers)
+        val plan = loadOrCreatePlan(
+            dir = dir,
+            total = total,
+            chunkCount = planned.chunkCount,
+            chunkSize = planned.chunkSize,
+            etag = probe.etag,
+            lastModified = probe.lastModified,
+        )
+        val downloaded = AtomicLong(0L)
+        for (index in 0 until plan.chunkCount) {
             val expected = chunkLength(plan, index, total)
             val file = File(dir, chunkName(index))
             val existing = if (file.exists()) file.length() else 0L
-            if (existing in 0..expected) lengths.set(index, existing)
-            else file.delete()
-        }
-        emitProgress(taskId, lengths, total)
-        val semaphore = Semaphore(MAX_PARALLEL_CHUNKS)
-        try {
-            coroutineScope {
-                for (index in 0 until chunkCount) {
-                    launch {
-                        semaphore.withPermit {
-                            downloadChunk(taskId, record.url, headers, plan, total, index, lengths)
-                        }
-                    }
-                }
+            if (existing in 0..expected) {
+                downloaded.addAndGet(existing)
+            } else {
+                file.delete()
             }
-        } catch (rangeIgnored: RangeNotSupported) {
-            withContext(Dispatchers.IO) { dir.deleteRecursively() }
+        }
+        liveBytes.updateMap(taskId, downloaded.get())
+        liveStats.updateMap(taskId, LiveDownloadStats(0L, 0))
+        val tracker = TaskSpeedTracker(downloaded.get())
+        val progressPersistAt = AtomicLong(0L)
+        chunkDownloader.clearTaskErrors(taskId)
+
+        val firstPass = runChunkPass(
+            taskId = taskId,
+            record = record,
+            headers = headers,
+            plan = plan,
+            total = total,
+            indices = (0 until plan.chunkCount).toList(),
+            workers = planned.workers,
+            downloaded = downloaded,
+            tracker = tracker,
+            progressPersistAt = progressPersistAt,
+        )
+        if (firstPass.fallback) {
+            withContext(Dispatchers.IO) {
+                dir.deleteRecursively()
+                dir.mkdirs()
+            }
+            liveBytes.updateMap(taskId, 0L)
             downloadSingleStream(taskId, record, headers, total)
             return
         }
-        val bytes = lengths.sum()
-        dao.updateProgress(taskId, bytes, total, now())
-        emitProgress(taskId, lengths, total)
+
+        val missing = (0 until plan.chunkCount).filter { index ->
+            val expected = chunkLength(plan, index, total)
+            val file = File(dir, chunkName(index))
+            !file.exists() || file.length() < expected
+        }
+        if (missing.isNotEmpty()) {
+            val retry = runChunkPass(
+                taskId = taskId,
+                record = record,
+                headers = headers,
+                plan = plan,
+                total = total,
+                indices = missing,
+                workers = planned.workers,
+                downloaded = downloaded,
+                tracker = tracker,
+                progressPersistAt = progressPersistAt,
+            )
+            if (retry.fallback) {
+                withContext(Dispatchers.IO) {
+                    dir.deleteRecursively()
+                    dir.mkdirs()
+                }
+                liveBytes.updateMap(taskId, 0L)
+                downloadSingleStream(taskId, record, headers, total)
+                return
+            }
+            val stillMissing = missing.filter { index ->
+                val expected = chunkLength(plan, index, total)
+                val file = File(dir, chunkName(index))
+                !file.exists() || file.length() < expected
+            }
+            if (stillMissing.isNotEmpty()) {
+                val httpCode = chunkDownloader.lastHttpError(taskId)
+                if (httpCode != null) throw httpFailure(httpCode)
+                throw DownloadFailure("NETWORK", "网络中断或分片多次下载失败，网络恢复后将自动重试")
+            }
+        }
+
+        val verifiedBytes = (0 until plan.chunkCount).sumOf { index ->
+            val expected = chunkLength(plan, index, total)
+            val file = File(dir, chunkName(index))
+            file.length().coerceIn(0L, expected)
+        }
+        if (verifiedBytes != total) {
+            throw DownloadFailure("SIZE_MISMATCH", "分片全部完成后大小校验失败，请重试")
+        }
+        dao.updateProgress(taskId, total, total, now())
+        liveBytes.updateMap(taskId, total)
     }
 
-    private suspend fun downloadChunk(
+    private suspend fun runChunkPass(
         taskId: Long,
-        url: String,
+        record: DownloadTaskEntity,
         headers: Map<String, String>,
         plan: ChunkPlan,
         total: Long,
-        index: Int,
-        lengths: AtomicLongArray,
-    ) {
+        indices: List<Int>,
+        workers: Int,
+        downloaded: AtomicLong,
+        tracker: TaskSpeedTracker,
+        progressPersistAt: AtomicLong,
+    ): ChunkPassOutcome {
+        if (indices.isEmpty()) return ChunkPassOutcome(fallback = false)
+        val fallback = AtomicBoolean(false)
+        val rangeIgnored = AtomicInteger(0)
+        val nextPos = AtomicInteger(0)
+        val inflight = ConcurrentHashMap<String, InflightChunkState>()
+        val passStartedAt = System.currentTimeMillis()
+        val workerCount = minOf(workers.coerceAtLeast(1), indices.size)
         val dir = workDir(taskId)
-        val file = File(dir, chunkName(index))
-        val start = index.toLong() * plan.chunkSize
-        val endExclusive = minOf(start + plan.chunkSize, total)
-        val expectedLength = endExclusive - start
-        var attempt = 0
 
-        while (true) {
-            checkActive()
-            if (file.exists() && file.length() > expectedLength) file.delete()
-            var existing = if (file.exists()) file.length() else 0L
-            lengths.set(index, existing)
-            if (existing == expectedLength) return
-
-            try {
-                val requestStart = start + existing
-                val builder = Request.Builder()
-                    .url(url)
-                    .header("Accept-Encoding", "identity")
-                    .header("Range", "bytes=$requestStart-${endExclusive - 1}")
-                    .header("User-Agent", USER_AGENT)
-                plan.etag?.let { builder.header("If-Range", it) }
-                headers.forEach { (key, value) -> builder.header(key, value) }
-
-                withHttpCall(builder.build()) { response ->
-                    when (response.code) {
-                        206 -> {
-                            val range = parseContentRange(response.header("Content-Range"))
-                            if (range == null || range.start != requestStart || range.end != endExclusive - 1 || range.total != total) {
-                                throw DownloadFailure("RANGE_MISMATCH", "服务器返回了错误的 Range 区间")
+        val fallbackTriggered = coroutineScope {
+            val jobs = List(workerCount) { workerId ->
+                async(YunXChunkRuntime.chunkIoDispatcher) {
+                    while (currentCoroutineContext().isActive && !fallback.get()) {
+                        val position = nextPos.getAndIncrement()
+                        if (position >= indices.size) break
+                        val index = indices[position]
+                        val expected = chunkLength(plan, index, total)
+                        val file = File(dir, chunkName(index))
+                        if (file.exists() && file.length() >= expected) continue
+                        if (file.exists() && file.length() > expected) file.delete()
+                        val start = index.toLong() * plan.chunkSize
+                        val end = minOf(start + plan.chunkSize, total) - 1L
+                        val key = "chunk-$index"
+                        val diag = InflightChunkState(start, end - start + 1L, workerId, key)
+                        inflight[key] = diag
+                        try {
+                            val result = inflightLimiter.withPermit {
+                                if (fallback.get()) {
+                                    ChunkResult.RANGE_IGNORED
+                                } else {
+                                    chunkDownloader.downloadChunk(
+                                        taskId = taskId,
+                                        url = record.url,
+                                        start = start,
+                                        end = end,
+                                        partFile = file,
+                                        headers = headers,
+                                        preempt = diag.preempt,
+                                        chunkKey = key,
+                                        onBytes = { bytes ->
+                                            currentCoroutineContext().ensureActive()
+                                            diag.bytes.addAndGet(bytes)
+                                            diag.lastProgressAtMs = System.currentTimeMillis()
+                                            val newBytes = minOf(downloaded.addAndGet(bytes), total)
+                                            val speed = tracker.record(newBytes)
+                                            if (speed != null) {
+                                                updateLiveStats(taskId, speed, inflight.size)
+                                            }
+                                            val time = System.currentTimeMillis()
+                                            val lastEmit = progressEmitAt[taskId] ?: 0L
+                                            if (time - lastEmit >= PROGRESS_EMIT_INTERVAL_MS) {
+                                                progressEmitAt[taskId] = time
+                                                liveBytes.updateMap(taskId, newBytes)
+                                            }
+                                            val lastPersist = progressPersistAt.get()
+                                            if (time - lastPersist >= DB_PROGRESS_INTERVAL_MS &&
+                                                progressPersistAt.compareAndSet(lastPersist, time)
+                                            ) {
+                                                dao.updateProgress(taskId, newBytes, total, time)
+                                            }
+                                        },
+                                    )
+                                }
                             }
-                        }
-                        200 -> throw RangeNotSupported()
-                        416 -> throw DownloadFailure("RANGE_REJECTED", "服务器拒绝了续传区间")
-                        else -> {
-                            if (response.code == 408 || response.code == 429 || response.code >= 500) {
-                                throw IOException("临时 HTTP 错误 ${response.code}")
+                            if (result == ChunkResult.RANGE_IGNORED &&
+                                rangeIgnored.incrementAndGet() >= RANGE_IGNORED_TOLERANCE
+                            ) {
+                                fallback.compareAndSet(false, true)
                             }
-                            throw httpFailure(response.code)
-                        }
-                    }
-                    val body = response.body ?: throw IOException("响应体为空")
-                    RandomAccessFile(file, "rw").use { raf ->
-                        raf.seek(existing)
-                        body.byteStream().use { input ->
-                            val buffer = ByteArray(BUFFER_SIZE)
-                            while (true) {
-                                checkActive()
-                                val read = input.read(buffer)
-                                if (read <= 0) break
-                                val remaining = expectedLength - existing
-                                if (remaining <= 0) break
-                                val allowed = minOf(read.toLong(), remaining).toInt()
-                                raf.write(buffer, 0, allowed)
-                                existing += allowed
-                                lengths.set(index, existing)
-                                emitProgress(taskId, lengths, total)
-                                if (existing == expectedLength) break
-                            }
+                        } catch (cancel: CancellationException) {
+                            throw cancel
+                        } catch (_: Exception) {
+                            // Leave this range missing; the engine's retry pass will try it again.
+                        } finally {
+                            inflight.remove(key)
                         }
                     }
                 }
-                if (file.length() != expectedLength) throw IOException("分片提前结束")
-                return
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (range: RangeNotSupported) {
-                throw range
-            } catch (failure: DownloadFailure) {
-                throw failure
-            } catch (error: IOException) {
-                val current = if (file.exists()) file.length() else 0L
-                lengths.set(index, current.coerceAtMost(expectedLength))
-                attempt++
-                if (attempt > MAX_CHUNK_ATTEMPTS) throw DownloadFailure("NETWORK", "分片下载多次失败，请稍后重试")
-                delay(retryDelayMillis(attempt))
             }
+            val watchdog = launch(Dispatchers.Default) {
+                while (currentCoroutineContext().isActive) {
+                    delay(PREEMPT_TICK_MS)
+                    sampleInflightChunks(inflight)
+                    preemptSlowChunks(
+                        taskId = taskId,
+                        downloaded = downloaded.get(),
+                        elapsedMs = System.currentTimeMillis() - passStartedAt,
+                        workers = workerCount,
+                        inflight = inflight,
+                    )
+                }
+            }
+            try {
+                jobs.awaitAll()
+            } finally {
+                watchdog.cancelAndJoin()
+            }
+            fallback.get()
         }
+        return ChunkPassOutcome(fallback = fallbackTriggered)
     }
 
     private suspend fun downloadSingleStream(
         taskId: Long,
         record: DownloadTaskEntity,
         headers: Map<String, String>,
-        knownTotal: Long,
+        total: Long,
     ) {
         val dir = workDir(taskId).apply { mkdirs() }
+        dir.listFiles()
+            ?.filter { it.name != "single.part" }
+            ?.forEach { it.deleteRecursively() }
         val file = File(dir, "single.part")
-        var total = knownTotal.takeIf { it > 0 }
+        val tracker = TaskSpeedTracker(0L)
+        val persistAt = AtomicLong(0L)
+        liveStats.updateMap(taskId, LiveDownloadStats(0L, 1))
         var attempt = 0
-        while (true) {
+        while (attempt < SINGLE_STREAM_ATTEMPTS) {
+            attempt++
             checkActive()
-            var existing = if (file.exists()) file.length() else 0L
-            if (total != null && existing > total) {
-                file.delete()
-                existing = 0
-            }
-            if (total != null && existing == total) return
+            chunkDownloader.clearTaskErrors(taskId)
+            val received = AtomicLong(0L)
             try {
-                val builder = Request.Builder()
-                    .url(record.url)
-                    .header("Accept-Encoding", "identity")
-                    .header("User-Agent", USER_AGENT)
-                if (existing > 0) builder.header("Range", "bytes=$existing-")
-                headers.forEach { (key, value) -> builder.header(key, value) }
-                withHttpCall(builder.build()) { response ->
-                    if (response.code == 206) {
-                        val range = parseContentRange(response.header("Content-Range"))
-                        if (range == null || range.start != existing) throw DownloadFailure("RANGE_MISMATCH", "续传区间不一致")
-                        if (range.total > 0) total = range.total
-                    } else if (response.code == 200) {
-                        if (existing > 0) {
-                            file.delete()
-                            existing = 0
-                        }
-                        total = response.body?.contentLength()?.takeIf { it > 0 } ?: total
-                    } else if (response.code == 408 || response.code == 429 || response.code >= 500) {
-                        throw IOException("HTTP ${response.code}")
-                    } else {
-                        throw httpFailure(response.code)
+                val ok = chunkDownloader.downloadFull(
+                    taskId = taskId,
+                    url = record.url,
+                    partFile = file,
+                    headers = headers,
+                    total = total,
+                ) { bytes ->
+                    currentCoroutineContext().ensureActive()
+                    val newBytes = received.addAndGet(bytes)
+                    val speed = tracker.record(newBytes)
+                    if (speed != null) updateLiveStats(taskId, speed, 1)
+                    val time = System.currentTimeMillis()
+                    if (time - (progressEmitAt[taskId] ?: 0L) >= PROGRESS_EMIT_INTERVAL_MS) {
+                        progressEmitAt[taskId] = time
+                        liveBytes.updateMap(taskId, newBytes)
                     }
-                    val body = response.body ?: throw IOException("响应体为空")
-                    FileOutputStream(file, existing > 0).use { output ->
-                        body.byteStream().use { input ->
-                            val buffer = ByteArray(BUFFER_SIZE)
-                            var lastEmit = 0L
-                            while (true) {
-                                checkActive()
-                                val read = input.read(buffer)
-                                if (read <= 0) break
-                                output.write(buffer, 0, read)
-                                existing += read
-                                val time = System.currentTimeMillis()
-                                if (time - lastEmit > 150) {
-                                    liveBytes.updateMap(taskId, existing)
-                                    lastEmit = time
-                                }
-                            }
-                        }
+                    val lastPersist = persistAt.get()
+                    if (time - lastPersist >= DB_PROGRESS_INTERVAL_MS && persistAt.compareAndSet(lastPersist, time)) {
+                        dao.updateProgress(taskId, newBytes, total.takeIf { it > 0 }, time)
                     }
                 }
-                val actual = file.length()
-                if (total != null && actual != total) throw IOException("文件长度不足")
-                if (total == null) total = actual
-                emitProgress(taskId, actual, total)
-                dao.updateProgress(taskId, actual, total, now())
-                return
+                if (ok) {
+                    val finalSize = file.length()
+                    if (total > 0 && finalSize != total) {
+                        throw DownloadFailure("SIZE_MISMATCH", "下载文件大小不正确")
+                    }
+                    val finalTotal = total.takeIf { it > 0 } ?: finalSize
+                    dao.updateProgress(taskId, finalSize, finalTotal, now())
+                    liveBytes.updateMap(taskId, finalSize)
+                    return
+                }
+                val httpCode = chunkDownloader.lastHttpError(taskId)
+                if (httpCode != null) throw httpFailure(httpCode)
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (failure: DownloadFailure) {
                 throw failure
-            } catch (error: IOException) {
-                attempt++
-                if (attempt > MAX_CHUNK_ATTEMPTS) throw DownloadFailure("NETWORK", "下载多次失败，请重试")
-                delay(retryDelayMillis(attempt))
+            } catch (error: IllegalStateException) {
+                val httpCode = chunkDownloader.lastHttpError(taskId)
+                if (httpCode != null) throw httpFailure(httpCode)
+                if (error.message?.contains("网页") == true) {
+                    throw DownloadFailure("HTTP_403", error.message ?: "下载链接已过期")
+                }
+                throw DownloadFailure("DOWNLOAD_FAILED", error.message?.take(180) ?: "下载失败，请重试")
+            } catch (_: IOException) {
+                // retry below
             }
+            if (attempt < SINGLE_STREAM_ATTEMPTS) delay(retryDelayMillis(attempt))
+        }
+        throw DownloadFailure("NETWORK", "下载多次失败，请检查网络后重试")
+    }
+
+    private fun updateLiveStats(taskId: Long, speedBytesPerSecond: Long, connections: Int) {
+        liveStats.updateMap(
+            taskId,
+            LiveDownloadStats(
+                bytesPerSecond = speedBytesPerSecond.coerceAtLeast(0L),
+                connections = connections.coerceAtLeast(0),
+            ),
+        )
+    }
+
+    private fun sampleInflightChunks(inflight: Map<String, InflightChunkState>) {
+        val now = System.currentTimeMillis()
+        for (diag in inflight.values) {
+            val bytes = diag.bytes.get()
+            val delta = bytes - diag.lastBytes
+            diag.lastBps = delta.coerceAtLeast(0L) * 1000L / (now - diag.lastAtMs).coerceAtLeast(1L)
+            if (delta > 0L) diag.lastProgressAtMs = now
+            diag.lastBytes = bytes
+            diag.lastAtMs = now
+        }
+    }
+
+    private fun preemptSlowChunks(
+        taskId: Long,
+        downloaded: Long,
+        elapsedMs: Long,
+        workers: Int,
+        inflight: Map<String, InflightChunkState>,
+    ) {
+        if (inflight.isEmpty()) return
+        val avgPerConn = if (elapsedMs > 0L && workers > 0) downloaded * 1000L / elapsedMs / workers else 0L
+        val floor = maxOf(PREEMPT_MIN_BPS, avgPerConn / 2L)
+        val now = System.currentTimeMillis()
+        var taken = 0
+        for ((key, diag) in inflight.entries.sortedBy { it.value.lastBps }) {
+            if (taken >= PREEMPT_PER_TICK) break
+            if (diag.preemptCount >= PREEMPT_MAX) continue
+            if (now - diag.lastPreemptAtMs < PREEMPT_COOLDOWN_MS) continue
+            if (inflight.size <= PREEMPT_ENDGAME_INFLIGHT) {
+                if (diag.elapsedMs < PREEMPT_ENDGAME_MIN_AGE_MS) continue
+            } else {
+                if (diag.elapsedMs < PREEMPT_MIN_AGE_MS) continue
+                if (diag.size - diag.bytes.get() < PREEMPT_MIN_REMAIN) continue
+            }
+            if (diag.lastBps >= floor) continue
+            diag.preemptCount++
+            diag.lastPreemptAtMs = now
+            diag.preempt.set(true)
+            chunkDownloader.cancelChunkCall(taskId, key)
+            taken++
         }
     }
 
@@ -664,7 +920,7 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
 
         if (total > 0 && isRangedPlan(workDir(taskId), total)) {
             val plan = readPlan(workDir(taskId)) ?: throw DownloadFailure("PLAN_MISSING", "续传计划丢失")
-            val count = ceil(total.toDouble() / plan.chunkSize.toDouble()).toInt()
+            val count = plan.chunkCount
             FileOutputStream(partial).use { output ->
                 for (index in 0 until count) {
                     val file = File(workDir(taskId), chunkName(index))
@@ -728,20 +984,35 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
         return Triple(artifactId, written, actualHash)
     }
 
-    private fun loadOrCreatePlan(dir: File, total: Long, chunkSize: Long, etag: String?, lastModified: String?): ChunkPlan {
+    private fun loadOrCreatePlan(
+        dir: File,
+        total: Long,
+        chunkCount: Int,
+        chunkSize: Long,
+        etag: String?,
+        lastModified: String?,
+    ): ChunkPlan {
         val existing = readPlan(dir)
         val compatible = existing != null &&
             existing.total == total &&
+            existing.chunkCount == chunkCount &&
             existing.chunkSize == chunkSize &&
             (etag == null || existing.etag == null || etag == existing.etag) &&
             (lastModified == null || existing.lastModified == null || lastModified == existing.lastModified)
         if (compatible) return existing!!
         dir.deleteRecursively()
         dir.mkdirs()
-        val plan = ChunkPlan(total = total, chunkSize = chunkSize, etag = etag, lastModified = lastModified)
+        val plan = ChunkPlan(
+            total = total,
+            chunkCount = chunkCount,
+            chunkSize = chunkSize,
+            etag = etag,
+            lastModified = lastModified,
+        )
         Properties().apply {
-            setProperty("version", "1")
+            setProperty("version", "2")
             setProperty("total", total.toString())
+            setProperty("chunkCount", chunkCount.toString())
             setProperty("chunkSize", chunkSize.toString())
             if (etag != null) setProperty("etag", etag)
             if (lastModified != null) setProperty("lastModified", lastModified)
@@ -758,9 +1029,22 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
             val properties = Properties().apply { file.inputStream().use { load(it) } }
             val version = properties.getProperty("version")
             val total = properties.getProperty("total")?.toLongOrNull()
+            val chunkCount = properties.getProperty("chunkCount")?.toIntOrNull()
             val chunkSize = properties.getProperty("chunkSize")?.toLongOrNull()
-            if (version != "1" || total == null || chunkSize == null || total <= 0 || chunkSize <= 0) null
-            else ChunkPlan(total, chunkSize, properties.getProperty("etag"), properties.getProperty("lastModified"))
+            if (version != "2" || total == null || total <= 0 ||
+                chunkCount == null || chunkCount <= 0 || chunkCount > YunXChunkPlanner.MAX_CHUNKS ||
+                chunkSize == null || chunkSize <= 0
+            ) {
+                null
+            } else {
+                ChunkPlan(
+                    total = total,
+                    chunkCount = chunkCount,
+                    chunkSize = chunkSize,
+                    etag = properties.getProperty("etag"),
+                    lastModified = properties.getProperty("lastModified"),
+                )
+            }
         }.getOrNull()
     }
 
@@ -771,24 +1055,11 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
         return minOf(plan.chunkSize, total - start)
     }
 
-    private fun emitProgress(taskId: Long, lengths: AtomicLongArray, total: Long) {
-        emitProgress(taskId, lengths.sum(), total)
-    }
-
-    private fun emitProgress(taskId: Long, bytes: Long, total: Long?) {
-        val now = System.currentTimeMillis()
-        val last = progressEmitAt[taskId] ?: 0L
-        if (now - last >= PROGRESS_EMIT_INTERVAL_MS) {
-            progressEmitAt[taskId] = now
-            liveBytes.updateMap(taskId, bytes)
-        }
-    }
-
     private fun safeDownloadedBytes(taskId: Long, total: Long?): Long {
         val dir = workDir(taskId)
         val plan = readPlan(dir)
         return if (plan != null && total != null && plan.total == total) {
-            val count = ceil(total.toDouble() / plan.chunkSize.toDouble()).toInt()
+            val count = plan.chunkCount
             (0 until count).sumOf { index ->
                 val expected = chunkLength(plan, index, total)
                 val file = File(dir, chunkName(index))
@@ -802,9 +1073,15 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
     private fun ensureSpace(directory: File, expectedSize: Long?) {
         directory.mkdirs()
         val usable = directory.usableSpace
-        val required = (expectedSize ?: 0L) + SAFETY_MARGIN_BYTES
-        if (expectedSize != null && expectedSize > 0 && usable < required) {
-            throw DownloadFailure("NO_SPACE", "设备剩余空间不足")
+        if (expectedSize != null && expectedSize > 0) {
+            val doubled = if (expectedSize > (Long.MAX_VALUE - SAFETY_MARGIN_BYTES) / 2L) {
+                Long.MAX_VALUE
+            } else {
+                expectedSize * 2L + SAFETY_MARGIN_BYTES
+            }
+            if (usable < doubled) {
+                throw DownloadFailure("NO_SPACE", "设备剩余空间不足（合并校验需预留约两倍文件空间）")
+            }
         }
     }
 
@@ -823,6 +1100,11 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
         404, 410 -> DownloadFailure("HTTP_$code", "下载文件不存在或链接已失效")
         416 -> DownloadFailure("HTTP_416", "服务器拒绝了续传区间")
         else -> DownloadFailure("HTTP_$code", "下载服务器返回错误（$code）")
+    }
+
+    private fun isSplitApkName(raw: String): Boolean {
+        val lower = raw.lowercase()
+        return SPLIT_NAME_MARKERS.any { lower.contains(it) }
     }
 
     private fun sanitizeFileName(raw: String): String {
@@ -864,30 +1146,79 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
         val totalBytes: Long?,
         val etag: String?,
         val lastModified: String?,
-        val supportsRange: Boolean,
     )
 
     private data class ChunkPlan(
         val total: Long,
+        val chunkCount: Int,
         val chunkSize: Long,
         val etag: String?,
         val lastModified: String?,
     )
 
-    private class RangeNotSupported : IOException("服务器忽略 Range")
+    private data class ChunkPassOutcome(val fallback: Boolean)
+
+    private class InflightChunkState(
+        val start: Long,
+        val size: Long,
+        val worker: Int,
+        val key: String,
+    ) {
+        val bytes = AtomicLong(0L)
+        val startedAtMs = System.currentTimeMillis()
+        var lastBytes = 0L
+        var lastAtMs = startedAtMs
+        var lastBps = 0L
+        var lastProgressAtMs = startedAtMs
+        val preempt = AtomicBoolean(false)
+        var preemptCount = 0
+        var lastPreemptAtMs = 0L
+        val elapsedMs: Long get() = System.currentTimeMillis() - startedAtMs
+    }
+
+    private class TaskSpeedTracker(initialBytes: Long) {
+        private var windowAtMs = System.currentTimeMillis()
+        private var windowBytes = initialBytes
+
+        @Synchronized
+        fun record(totalBytes: Long): Long? {
+            val now = System.currentTimeMillis()
+            val elapsed = now - windowAtMs
+            if (elapsed < SPEED_SAMPLE_INTERVAL_MS) return null
+            val speed = ((totalBytes - windowBytes).coerceAtLeast(0L) * 1000L / elapsed.coerceAtLeast(1L))
+            windowAtMs = now
+            windowBytes = totalBytes
+            return speed
+        }
+    }
+
     private class DownloadFailure(val code: String, message: String) : IOException(message)
 
     private companion object {
-        const val USER_AGENT = "PackageDock/0.1"
+        const val USER_AGENT = "PackageDock/0.2"
         const val PLAN_FILE = "plan.properties"
-        const val DEFAULT_CHUNK_SIZE = 1024L * 1024L
-        const val MAX_CHUNKS = 2048L
-        const val MAX_PARALLEL_CHUNKS = 4
-        const val MAX_CHUNK_ATTEMPTS = 8
         const val BUFFER_SIZE = 64 * 1024
+        const val HTTP_MAX_REQUESTS = 512
+        const val PROBE_ATTEMPTS = 3
+        const val SINGLE_STREAM_ATTEMPTS = 3
         const val SAFETY_MARGIN_BYTES = 32L * 1024L * 1024L
         const val PROGRESS_EMIT_INTERVAL_MS = 150L
+        const val DB_PROGRESS_INTERVAL_MS = 1000L
+        const val MAX_ACTIVE_TASKS = 2
+        const val SPEED_SAMPLE_INTERVAL_MS = 500L
+        const val RANGE_IGNORED_TOLERANCE = 3
+        const val PREEMPT_TICK_MS = 5_000L
+        const val PREEMPT_MIN_BPS = 12L * 1024L
+        const val PREEMPT_MIN_AGE_MS = 15_000L
+        const val PREEMPT_COOLDOWN_MS = 10_000L
+        const val PREEMPT_MIN_REMAIN = 128L * 1024L
+        const val PREEMPT_MAX = 3
+        const val PREEMPT_PER_TICK = 2
+        const val PREEMPT_ENDGAME_INFLIGHT = 3
+        const val PREEMPT_ENDGAME_MIN_AGE_MS = 3_000L
         const val CLOUD_PENDING_URL = "https://cloud.invalid/pending"
+        val RETRYABLE_PROBE_CODES = setOf("HTTP_408", "HTTP_429", "HTTP_500", "HTTP_502", "HTTP_503", "HTTP_504")
+        val SPLIT_NAME_MARKERS = listOf("split_config", "split-", ".config.", " config.", "base-master", "base_arm64")
         val ACTIVE_PHASES = setOf(
             DownloadPhase.QUEUED.name,
             DownloadPhase.RUNNING.name,
@@ -897,10 +1228,30 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
     }
 }
 
+private fun Throwable.isNoSpaceError(): Boolean {
+    var current: Throwable? = this
+    while (current != null) {
+        val message = current.message.orEmpty()
+        if (message.contains("ENOSPC", ignoreCase = true) ||
+            message.contains("No space left on device", ignoreCase = true) ||
+            message.contains("disk full", ignoreCase = true)
+        ) {
+            return true
+        }
+        current = current.cause
+    }
+    return false
+}
+
+private data class LiveDownloadStats(
+    val bytesPerSecond: Long,
+    val connections: Int,
+)
+
 private val DownloadTaskEntity.isCloudTask: Boolean
     get() = sourceKind.startsWith("cloud:")
 
-private fun DownloadTaskEntity.toDomain(downloaded: Long): DownloadTask = DownloadTask(
+private fun DownloadTaskEntity.toDomain(downloaded: Long, stats: LiveDownloadStats?): DownloadTask = DownloadTask(
     id = id,
     sourceKey = sourceKey,
     sourceKind = sourceKind,
@@ -913,19 +1264,15 @@ private fun DownloadTaskEntity.toDomain(downloaded: Long): DownloadTask = Downlo
     artifactId = artifactId,
     errorCode = errorCode,
     errorMessage = errorMessage,
+    bytesPerSecond = stats?.bytesPerSecond ?: 0L,
+    connectionCount = stats?.connections ?: 0,
     createdAt = createdAt,
     updatedAt = updatedAt,
 )
 
-private fun AtomicLongArray.sum(): Long {
-    var total = 0L
-    for (index in 0 until length()) total += get(index)
-    return total
-}
-
 private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
 
-private fun MutableStateFlow<Map<Long, Long>>.updateMap(taskId: Long, value: Long?) {
+private fun <T> MutableStateFlow<Map<Long, T>>.updateMap(taskId: Long, value: T?) {
     value?.let { this.value = this.value + (taskId to it) }
         ?: run { this.value = this.value - taskId }
 }

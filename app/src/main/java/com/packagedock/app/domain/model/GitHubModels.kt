@@ -24,7 +24,9 @@ data class ReleaseAsset(
     val browserDownloadUrl: String,
     val digest: String?,
     val updatedAt: String?,
-)
+) {
+    val displayUpdatedDate: String get() = updatedAt?.substringBefore('T') ?: "未知"
+}
 
 data class ReleaseSummary(
     val id: Long,
@@ -59,8 +61,11 @@ data class ApkAssetCandidate(
 data class AssetSelection(
     val candidates: List<ApkAssetCandidate>,
     val excluded: List<ReleaseAsset>,
+    val duplicates: List<ReleaseAsset> = emptyList(),
 ) {
     val recommended: ApkAssetCandidate? get() = candidates.firstOrNull { it.recommended }
+    val eligibleCount: Int get() = candidates.count { it.compatibility != AssetCompatibility.UNSUPPORTED_SPLIT }
+    val splitCount: Int get() = candidates.count { it.compatibility == AssetCompatibility.UNSUPPORTED_SPLIT }
 }
 
 sealed interface AppResult<out T> {

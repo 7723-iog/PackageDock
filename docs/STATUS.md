@@ -1,9 +1,9 @@
-# 当前开发状态（2026-12-27）
+# 当前开发状态（2026-12-27，v0.2.0）
 
 ## 已验证
 
-- `:app:assembleDebug` 构建通过，Debug APK 约 19 MB。
-- 29 个 JVM 单元测试通过：APK 候选筛选 5、GitHub API/限流错误映射 3、YunX 链接识别 6、云盘解析支持 2、云盘恢复引用 4、云盘 resolver 7、刷新次数策略 2。
+- Debug、AndroidTest、正式签名 Release 全部构建通过；Release APK 约 13.7 MB，v0.2.0（versionCode 2）。
+- 37 个 JVM 单元测试通过：APK 候选筛选/重复资产 6、GitHub API/限流错误映射 3、YunX 链接识别 6、云盘解析支持 2、云盘恢复引用 4、云盘 resolver 7、刷新次数策略 2、YunX 分片规划 4、YunX 分片传输 2、搜索历史 1。
 - Android 14 x86_64 模拟器完成实机烟测：
   - 搜索 `KeePassDX` 并打开 `Kunzisoft/KeePassDX` 最新 Release；
   - 选择 `KeePassDX-4.6.3-libre.apk`，16,374,273 字节，GitHub SHA-256 校验通过；
@@ -17,14 +17,18 @@
   - 完成文件大小 17,103,128 字节，SHA-256 `2ee53e85f8411af2eab503091d7774cb3452533a3e84c8bfd641baec9efb1ef1` 与上游 GitHub Release 摘要一致；APK 体检识别为 `com.gu.laoshitou` 1.3 (5)；前台服务自动停止，logcat 无崩溃。
 - 夸克测试分享链接仅验证识别为“夸克网盘”；本轮真实样本使用蓝奏云，未对夸克第三方分享执行端到端下载。
 
+- 2026-12-27 阶段 11（完整版优化）：内置 YunX `ChunkDownloader` 与调度预算，替换原先仅 4 并发的简化实现。现在 6 MB 文件按 256 KB 切成 24 片、32 worker 工作窃取，慢连接看门狗会主动断开并续传；HTTP/1.1 下载客户端、进程级在飞预算按堆内存限制在 8–512。Android 14 模拟器在约 366 KB/s 网络限速下实测 16.3 MB 蓝奏 APK 显示 `3.4 MB/s · 21 线程`，约 5 秒完成，暂停后继续仍完成且 SHA-256 与上游一致。
+- 阶段 11 同时补齐计划书缺口：搜索历史、Token 用于资产下载、资产更新时间、重复资产去重、多 APK/split 汇总提示、跨任务队列、网络恢复自动重试、合并期双倍空间预留、ENOSPC 与网络错误区分、完成文件删除入口、完整权限列表、安装前二次哈希/大小复验、Room schema 导出与 1→2 迁移测试、Compose/迁移/APK 体检仪器测试、正式签名 Release 构建；GitHub Actions 工作流已准备，待 workflow scope 授权后推送。
+- 当前 Release 冒烟：`PackageDock-0.2.0-release-20261227.apk`（SHA-256 `2001DD4A6142D543AA2EB5CC3930C58A0F9AFA3FFF98EEB36E628AA69BE788CF`）冷启动正常；GitHub 搜索/历史、APKUpdater 3.9 MB 下载、上游 SHA-256 校验、体检、未知来源授权和系统确认安装全部通过，最终系统内出现 `com.apkupdater.ci` 0.0.604 (604)；logcat 无崩溃。
+
 ## 已知限制
 
 1. 云盘解析已完成夸克、UC、蓝奏云、蓝奏云优享版、光鸭游客路径，123 云盘匿名浏览与内存 authorToken 取链，以及 139 和彩云匿名浏览与内存 Cookie 取链，115 网盘匿名浏览与小文件网页直链，迅雷匿名浏览，以及百度公共无提取码分享匿名浏览；10 个网盘入口均已有解析/浏览路径。
 2. 云盘账号 Cookie/Token 默认只在进程内存；若未勾选 Android Keystore 加密保存，进程重启后需要凭证的平台（123、139 及曾使用可选 Cookie 的夸克/UC 任务）会保持暂停并提示补录凭证。
 3. 百度登录/转存、迅雷登录/验证码/转存等非匿名取链路径仍未接入；不包含网盘上传、P2P、AI 或后端。
 4. 复制了上游部分账号/上传辅助类以保持解析文件可编译，但 UI 没有入口；下一轮应裁剪为 share-only 文件。
-5. 当前是 Debug APK；发布签名与 Release 构建验证尚未完成。
-6. 未实现页面自动化测试、弱网/断网矩阵、签名异常与篡改 APK 的端到端自动化测试。
+5. 已提供正式签名 Release APK 与本机签名密钥；密钥和密码保存在仓库外的 `E:\melo-toolchain`，不入库。
+6. 自动化覆盖 Android 14 x86_64 模拟器；不同 Android 版本与实体真机矩阵仍需后续扩展。
 
 ## 阶段记录
 

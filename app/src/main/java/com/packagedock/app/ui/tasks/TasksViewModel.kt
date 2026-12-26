@@ -9,12 +9,16 @@ import com.packagedock.app.data.install.AndroidInstallerGateway
 import com.packagedock.app.data.install.InstallResultBus
 import com.packagedock.app.domain.download.DownloadTask
 import com.packagedock.app.domain.inspect.ApkInspectionReport
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.security.MessageDigest
 
 sealed interface InspectionState {
     data object Idle : InspectionState
@@ -38,7 +42,7 @@ class TasksViewModel(application: Application) : AndroidViewModel(application) {
     fun resume(id: Long) = viewModelScope.launch { engine.resume(id) }
     fun retry(id: Long) = viewModelScope.launch { engine.retry(id) }
     fun cancel(id: Long) = viewModelScope.launch { engine.cancel(id) }
-    fun delete(id: Long) = viewModelScope.launch { engine.delete(id, deleteArtifact = false) }
+    fun delete(task: DownloadTask) = viewModelScope.launch { engine.delete(task.id, deleteArtifact = true) }
 
     fun inspect(task: DownloadTask) {
         viewModelScope.launch {
@@ -57,6 +61,17 @@ class TasksViewModel(application: Application) : AndroidViewModel(application) {
     fun installCurrent() {
         val ready = _inspection.value as? InspectionState.Ready ?: return
         viewModelScope.launch {
+            val artifact = engine.artifactFile(ready.taskId)
+            val unchanged = artifact != null &&
+                artifact.exists() &&
+                artifact.length() == ready.report.fileSizeBytes &&
+                withContext(Dispatchers.IO) { sha256(artifact) } == ready.report.localSha256
+            if (!unchanged) {
+                _inspection.value = ready.copy(
+                    installMessage = "文件在体检后发生变化，已阻止安装；请重新下载并体检。",
+                )
+                return@launch
+            }
             when (val result = installer.install(ready.report)) {
                 is com.packagedock.app.data.install.InstallStartResult.Started -> _inspection.value = ready.copy(
                     installMessage = "已启动系统安装确认，请按系统提示操作。"
@@ -79,5 +94,18 @@ class TasksViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closeInspection() {
         _inspection.value = InspectionState.Idle
+    }
+
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 }

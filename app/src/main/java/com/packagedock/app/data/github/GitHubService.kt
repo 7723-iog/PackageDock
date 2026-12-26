@@ -51,7 +51,7 @@ class NetworkGitHubService(
             .url(url)
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
-            .header("User-Agent", "PackageDock/0.1")
+            .header("User-Agent", "PackageDock/0.2")
         if (!token.isNullOrBlank()) {
             requestBuilder.header("Authorization", "Bearer ${token.trim()}")
         }

@@ -102,6 +102,8 @@ fun PackageDockApp(
                     onCloseRepository = viewModel::closeRepository,
                     onDownload = viewModel::downloadCandidate,
                     onOpenTokenDialog = viewModel::openTokenDialog,
+                    onSearchHistory = viewModel::searchFromHistory,
+                    onClearSearchHistory = viewModel::clearSearchHistory,
                 )
             }
             MainTab.CLOUD -> androidx.compose.foundation.layout.Box(modifier = contentModifier) {
