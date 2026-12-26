@@ -2,6 +2,9 @@
 
 一个 AGPL-3.0-or-later 的 Android 工具：从 GitHub Release 与网盘分享中定位 APK，经内置 YunX 分片下载、完整性校验、APK 体检后调用系统安装器。当前完整版为 v0.2.0。
 
+- GitHub 仓库：https://github.com/7723-iog/PackageDock
+- v0.2.0 Release：https://github.com/7723-iog/PackageDock/releases/tag/v0.2.0
+
 ## 当前可演示闭环
 
 - GitHub 仓库搜索、10 分钟本地缓存、搜索历史、匿名/个人 Token（含资产下载 Authorization）、限流与错误提示
