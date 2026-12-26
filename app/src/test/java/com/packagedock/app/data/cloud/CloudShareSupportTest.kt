@@ -18,13 +18,13 @@ class CloudShareSupportTest {
             SharePlatform.GUANGYA,
             SharePlatform.PAN123,
             SharePlatform.C139,
+            SharePlatform.PAN115,
         ).forEach { assertTrue(it.name, service.isSupported(it)) }
     }
 
     @Test
     fun `later platforms stay explicitly unsupported until integrated`() {
         listOf(
-            SharePlatform.PAN115,
             SharePlatform.XUNLEI,
             SharePlatform.BAIDU,
         ).forEach { assertFalse(it.name, service.isSupported(it)) }

@@ -7,6 +7,8 @@ import com.yunx.app.data.network.GuangYaConstants
 import com.yunx.app.data.network.ILanzouApi
 import com.yunx.app.data.network.ILanzouConstants
 import com.yunx.app.data.network.Pan123Api
+import com.yunx.app.data.network.Pan115Api
+import com.yunx.app.data.network.Pan115Constants
 import com.yunx.app.data.network.Pan123Constants
 import com.yunx.app.data.network.LanzouApi
 import com.yunx.app.data.network.LanzouConstants
@@ -24,6 +26,7 @@ import com.yunx.app.data.repository.GuangYaResolveRepository
 import com.yunx.app.data.repository.ILanzouAccountRepository
 import com.yunx.app.data.repository.ILanzouResolveRepository
 import com.yunx.app.data.repository.LanzouResolveRepository
+import com.yunx.app.data.repository.Pan115ResolveRepository
 import com.yunx.app.data.repository.Pan123ResolveRepository
 import com.yunx.app.data.repository.QuarkResolveRepository
 import com.yunx.app.data.repository.ShareResolveRepository
@@ -50,6 +53,7 @@ class CloudShareService(
     private val iLanzouRepository: ILanzouResolveRepository = ILanzouResolveRepository(ILanzouApi(), ILanzouAccountRepository()),
     private val pan123Repository: Pan123ResolveRepository = Pan123ResolveRepository(Pan123Api()) { null },
     private val c139Repository: C139ResolveRepository = C139ResolveRepository(C139Api()),
+    private val pan115Repository: Pan115ResolveRepository = Pan115ResolveRepository(Pan115Api()),
 ) {
     fun recognize(text: String): SharePlatform? = ShareLinkParser.parse(text)?.platform
 
@@ -90,7 +94,11 @@ class CloudShareService(
             return Result.failure(IllegalStateException("139 和彩云下载直链需要登录 Cookie；请返回输入页填写包含账号信息的 Cookie"))
         }
         return runCatching {
-            val link = if (cookie.isBlank()) {
+            val link = if (opened.platform == SharePlatform.PAN115) {
+                // Stage 4 is intentionally web-direct only. Do not perform login-only temp transfers
+                // until download-terminal cleanup is wired end-to-end.
+                repository.getShareDownloadLink(opened.session, file, "").getOrThrow()
+            } else if (cookie.isBlank()) {
                 repository.getGuestShareDownloadLink(opened.session, file).getOrThrow()
             } else {
                 when (opened.platform) {
@@ -121,6 +129,7 @@ class CloudShareService(
         SharePlatform.ILANZOU -> iLanzouRepository
         SharePlatform.PAN123 -> pan123Repository
         SharePlatform.C139 -> c139Repository
+        SharePlatform.PAN115 -> pan115Repository
         else -> null
     }
 
@@ -177,6 +186,11 @@ class CloudShareService(
             SharePlatform.C139 -> linkedMapOf(
                 "User-Agent" to C139Constants.PC_UA,
             )
+            SharePlatform.PAN115 -> linkedMapOf(
+                "User-Agent" to Pan115Constants.CLIENT_UA,
+                "Referer" to Pan115Constants.DOWNLOAD_REFERER,
+                "Cookie" to Pan115Constants.mergeCookies("", link.guestCookie),
+            )
             else -> emptyMap()
         }
     }
@@ -190,6 +204,7 @@ class CloudShareService(
             SharePlatform.ILANZOU,
             SharePlatform.PAN123,
             SharePlatform.C139,
+            SharePlatform.PAN115,
         )
     }
 }
