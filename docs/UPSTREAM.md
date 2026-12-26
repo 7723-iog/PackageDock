@@ -1,0 +1,33 @@
+# Upstream provenance
+
+This project adapts selected source files from YunX.
+
+- Upstream: https://github.com/CYQawa/YunX
+- Commit audited for integration: `ae85eb0354f12835edeb3ed219dff316bfadeb43`
+- Upstream license: GNU Affero General Public License v3.0 or later
+- License copy: repository root `LICENSE`
+
+## Adapted downloader
+
+`YunXDownloadEngine.kt` is a substantial rewrite based on YunX's built-in Range/chunk downloader design and audit. It retains the AGPL notice and adds fixed boundaries, strict Content-Range validation, durable size/validator checkpoints, exact chunk-length checks, final SHA-256 verification, atomic publication and foreground execution. It does not include Gopeed, Baidu P2P, HLS/DASH, MediaStore, cloud-drive upload, or YunX UI/diagnostics.
+
+## Copied/adapted share-link core
+
+The import script is `tools/import_yunx_share_core.py`. It copies these upstream files without changing their package so their AGPL headers remain intact:
+
+- `data/network/ShareLinkParser.kt`
+- `data/network/model/ShareModels.kt`, `ShareExpire.kt`
+- `data/network/HttpClients.kt` (replaced by a PackageDock compatibility shim)
+- `data/network/QuarkConstants.kt`, `QuarkApiException.kt`, `QuarkApi.kt`, `QuarkUpload.kt`
+- `data/network/UCConstants.kt`, `UCApi.kt`
+- `data/network/LanzouConstants.kt`, `LanzouApi.kt`
+- `data/repository/ShareResolveRepository.kt`
+- `data/repository/QuarkResolveRepository.kt`, `UCResolveRepository.kt`, `LanzouResolveRepository.kt`
+- `data/upload/UploadSource.kt`, `UploadIo.kt`, `UploadSigning.kt` (compile-time dependencies of the copied API files; no upload UI is exposed)
+- `app/src/test/.../ShareLinkParserTest.kt`
+
+Generated compatibility shims in `com.yunx.app.{R,util}` exist only to avoid pulling YunX Android resources, settings, diagnostic logging and UI. `com.yunx.app.data.network.HttpClients` and `DiagnosticLog` are PackageDock no-logging shims.
+
+## Copied/adapted parse integration
+
+`com.packagedock.app.data.cloud.CloudShareService` is a new PackageDock adapter around the three first-batch repositories. It uses guest/browser-visible parsing paths, exposes only APK files to the downloader, and holds optional Cookie input only in memory.
