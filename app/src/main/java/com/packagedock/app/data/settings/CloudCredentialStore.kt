@@ -6,6 +6,7 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.yunx.app.data.network.SharePlatform
 import java.security.KeyStore
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -22,6 +23,21 @@ class CloudCredentialStore(context: Context) {
             ?.takeIf { it.isNotBlank() }
     }
 
+    /** Runtime credential used for resolver calls; falls back to persisted encrypted storage. */
+    fun getForRequest(platform: SharePlatform): String? =
+        sessionCredentials[platform]?.takeIf { it.isNotBlank() } ?: get(platform)
+
+    /** Keeps an unsaved credential only for this process lifetime. */
+    fun rememberSession(platform: SharePlatform, raw: String?) {
+        val value = raw?.trim().orEmpty()
+        if (value.isEmpty()) sessionCredentials.remove(platform)
+        else sessionCredentials[platform] = value
+    }
+
+    fun clearSession(platform: SharePlatform) {
+        sessionCredentials.remove(platform)
+    }
+
     fun save(platform: SharePlatform, raw: String) {
         val value = raw.trim()
         if (value.isEmpty()) {
@@ -32,6 +48,7 @@ class CloudCredentialStore(context: Context) {
     }
 
     fun clear(platform: SharePlatform) {
+        sessionCredentials.remove(platform)
         prefs.edit().remove(prefKey(platform)).apply()
         runCatching {
             val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
@@ -77,6 +94,7 @@ class CloudCredentialStore(context: Context) {
     private fun alias(platform: SharePlatform): String = "packagedock.cloud_${platform.name.lowercase()}"
 
     private companion object {
+        val sessionCredentials = ConcurrentHashMap<SharePlatform, String>()
         const val ANDROID_KEYSTORE = "AndroidKeyStore"
         const val PREFS_NAME = "secure_cloud_credentials"
         const val TRANSFORMATION = "AES/GCM/NoPadding"

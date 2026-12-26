@@ -14,6 +14,9 @@
  *
  * You should have received a copy of the GNU Affero General Public License
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Modified for PackageDock on 2026-12-27: prefer the resolved single-file filename
+ * (`inf`) instead of a generic page title when producing a download link.
  */
 
 package com.yunx.app.data.network
@@ -648,9 +651,10 @@ class LanzouApi(
                 ?: throw IllegalStateException(AppStrings.get(R.string.e2_lanzou_parse_failed))
             val jump = "${domOrigin.scheme}://${domOrigin.host}/file/$rel"
             val (finalUrl, size) = probeAndVerify(jump, origin)
+            val resolvedName = ajaxJson.optString("inf").trim()
             DownloadLink(
                 fid = file.fid,
-                filename = file.fname.ifBlank { ajaxJson.optString("inf") },
+                filename = resolvedName.ifBlank { file.fname },
                 downloadUrl = finalUrl,
                 size = size
             )

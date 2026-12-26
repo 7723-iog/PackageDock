@@ -14,6 +14,9 @@
  *
  * You should have received a copy of the GNU Affero General Public License
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * Modified for PackageDock on 2026-12-27: for single-file shares whose HTML title is
+ * generic, resolve and cache the real filename/size before presenting the APK to the UI.
  */
 
 package com.yunx.app.data.repository
@@ -36,6 +39,7 @@ class LanzouResolveRepository(
 ) : ShareResolveRepository {
 
     private val pageCache = mutableMapOf<String, LanzouSharePage>()
+    private val singleLinkCache = mutableMapOf<String, DownloadLink>()
 
     override suspend fun createSession(link: String, pwd: String?, cookie: String): Result<ShareSession> =
         runCatching {
@@ -44,6 +48,7 @@ class LanzouResolveRepository(
                 throw IllegalStateException(AppStrings.get(R.string.er_lanzou_pwd_required))
             }
             pageCache[page.shareUrl] = page
+            singleLinkCache.remove(page.shareUrl)
             ShareSession(shareId = page.shareUrl, stoken = pwd.orEmpty(), title = page.title)
         }
 
@@ -55,7 +60,26 @@ class LanzouResolveRepository(
             if (page.isFolder) {
                 api.listShareFolder(page, pwd, dirFid)
             } else {
-                listOfNotNull(page.singleFile)
+                val raw = page.singleFile ?: return@runCatching emptyList()
+                val needsResolvedName = raw.fname.isBlank() || raw.fname == "文件" || !raw.fname.contains('.')
+                if (!needsResolvedName) {
+                    listOf(raw)
+                } else {
+                    val link = try {
+                        api.getShareDownloadLink(page, raw, pwd)
+                    } catch (cancel: kotlinx.coroutines.CancellationException) {
+                        throw cancel
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (link != null) singleLinkCache[page.shareUrl] = link
+                    val resolvedName = link?.filename?.trim().orEmpty()
+                    if (resolvedName.isBlank()) {
+                        listOf(raw)
+                    } else {
+                        listOf(raw.copy(fname = resolvedName, fsize = link?.size?.takeIf { it > 0 } ?: raw.fsize))
+                    }
+                }
             }
         }
 
@@ -81,7 +105,8 @@ class LanzouResolveRepository(
     ): Result<DownloadLink> = runCatching {
         val page = pageCache[session.shareId]
             ?: throw IllegalStateException(AppStrings.get(R.string.er_lanzou_session_expired))
-        api.getShareDownloadLink(page, file, session.stoken.takeIf { it.isNotBlank() })
+        singleLinkCache.remove(session.shareId)
+            ?: api.getShareDownloadLink(page, file, session.stoken.takeIf { it.isNotBlank() })
     }
 
     override suspend fun getGuestShareDownloadLink(
@@ -90,6 +115,7 @@ class LanzouResolveRepository(
     ): Result<DownloadLink> = runCatching {
         val page = pageCache[session.shareId]
             ?: throw IllegalStateException(AppStrings.get(R.string.er_lanzou_session_expired))
-        api.getShareDownloadLink(page, file, session.stoken.takeIf { it.isNotBlank() })
+        singleLinkCache.remove(session.shareId)
+            ?: api.getShareDownloadLink(page, file, session.stoken.takeIf { it.isNotBlank() })
     }
 }

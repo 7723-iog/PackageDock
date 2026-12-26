@@ -49,7 +49,7 @@ fun TasksScreen(viewModel: TasksViewModel = viewModel()) {
         )
         if (tasks.isEmpty()) {
             Text(
-                "还没有下载任务。先在 GitHub 页选择一个 APK 候选开始下载。",
+                "还没有下载任务。先在 GitHub 或网盘页选择一个 APK 开始下载。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 20.dp),

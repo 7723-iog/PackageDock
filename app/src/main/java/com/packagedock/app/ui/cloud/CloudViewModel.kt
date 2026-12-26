@@ -7,6 +7,7 @@ import com.packagedock.app.PackageDockApplication
 import com.packagedock.app.data.cloud.CloudOpened
 import com.packagedock.app.data.cloud.CloudShareService
 import com.packagedock.app.data.settings.CloudCredentialStore
+import com.packagedock.app.domain.download.CloudTaskReference
 import com.packagedock.app.domain.download.DownloadRequest
 import com.yunx.app.data.network.SharePlatform
 import com.yunx.app.data.network.model.ShareFile
@@ -45,20 +46,30 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
             val saved = platform?.let(credentialStore::get)
             val platformChanged = platform != current.detectedPlatform
             val loadSaved = platform != null && !saved.isNullOrBlank() && (platformChanged || current.cookie.isBlank())
+            val nextCookie = when {
+                loadSaved -> saved.orEmpty()
+                platform != null && platformChanged -> ""
+                else -> current.cookie
+            }
             current.copy(
                 input = value,
                 detectedPlatform = platform,
-                cookie = if (loadSaved) saved.orEmpty() else current.cookie,
+                cookie = nextCookie,
                 credentialSaved = !saved.isNullOrBlank(),
                 saveCredential = if (platformChanged) false else current.saveCredential,
                 error = if (value.isBlank() || platform != null) null else "还没有识别到网盘分享链接",
                 notice = if (loadSaved) "已加载本机加密保存的${platform?.displayName}凭证" else null,
             )
         }
+        val latest = _state.value
+        if (platform != null) credentialStore.rememberSession(platform, latest.cookie)
     }
 
     fun onCookieChange(value: String) {
         _state.update { it.copy(cookie = value, notice = null, saveCredential = false) }
+        _state.value.detectedPlatform?.let { platform ->
+            credentialStore.rememberSession(platform, value)
+        }
     }
 
     fun setSaveCredential(enabled: Boolean) {
@@ -81,6 +92,9 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
     fun openShare() {
         val snapshot = _state.value
         if (snapshot.input.isBlank() || snapshot.isWorking) return
+        snapshot.detectedPlatform?.let { platform ->
+            credentialStore.rememberSession(platform, snapshot.cookie)
+        }
         if (snapshot.saveCredential && snapshot.cookie.isNotBlank()) {
             snapshot.detectedPlatform?.let { platform ->
                 runCatching { credentialStore.save(platform, snapshot.cookie) }
@@ -89,7 +103,7 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             _state.update { it.copy(isWorking = true, error = null, notice = null) }
-            val openedResult = service.open(snapshot.input, snapshot.cookie)
+            val openedResult = service.open(snapshot.input, password = null, cookie = snapshot.cookie)
             openedResult.onFailure { error ->
                 _state.update { it.copy(isWorking = false, error = error.message ?: "解析失败") }
                 return@launch
@@ -184,6 +198,7 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(notice = "百度网盘当前仅支持公共无提取码分享匿名浏览；登录转存取链将在后续阶段接入。") }
             return
         }
+        credentialStore.rememberSession(opened.platform, snapshot.cookie)
         viewModelScope.launch {
             _state.update { it.copy(busyFileId = file.fid, notice = null, error = null) }
             service.resolve(opened, file, snapshot.cookie)
@@ -195,8 +210,25 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
                                 sourceKind = "cloud:${opened.platform.name}",
                                 url = resolved.url,
                                 displayName = resolved.fileName,
-                                expectedSizeBytes = resolved.sizeBytes.takeIf { it > 0 },
+                                expectedSizeBytes = resolved.sizeBytes.takeIf { it > 0 } ?: file.fsize.takeIf { it > 0 },
                                 expectedSha256Hex = null,
+                                cloudReference = CloudTaskReference(
+                                    platform = opened.platform.name,
+                                    sourceUrl = opened.sourceUrl,
+                                    password = opened.sharePassword,
+                                    fileId = file.fid,
+                                    fileName = file.fname,
+                                    fileSizeBytes = resolved.sizeBytes.takeIf { it > 0 } ?: file.fsize.takeIf { it > 0 },
+                                    parentDirId = snapshot.currentDirId ?: opened.rootDirId,
+                                    resolvedFileName = resolved.fileName.trim().takeIf { it.isNotBlank() },
+                                    credentialBound = snapshot.cookie.isNotBlank() &&
+                                        opened.platform in setOf(
+                                            SharePlatform.QUARK,
+                                            SharePlatform.UC,
+                                            SharePlatform.PAN123,
+                                            SharePlatform.C139,
+                                        ),
+                                ),
                             ),
                             transientHeaders = resolved.headers,
                         )

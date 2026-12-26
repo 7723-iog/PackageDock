@@ -7,6 +7,11 @@
 package com.packagedock.app.data.download
 
 import android.content.Context
+import com.packagedock.app.data.cloud.CloudDownloadResolver
+import com.packagedock.app.data.cloud.CloudResolveException
+import com.packagedock.app.data.cloud.CloudShareService
+import com.packagedock.app.data.settings.CloudCredentialStore
+import com.packagedock.app.domain.download.CloudTaskReference
 import com.packagedock.app.domain.download.DownloadEngine
 import com.packagedock.app.domain.download.DownloadPhase
 import com.packagedock.app.domain.download.DownloadRequest
@@ -53,6 +58,8 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val jobs = ConcurrentHashMap<Long, Job>()
     private val transientHeaders = ConcurrentHashMap<Long, Map<String, String>>()
+    private val transientUrls = ConcurrentHashMap<Long, String>()
+    private val freshlyResolvedCloudTasks = ConcurrentHashMap.newKeySet<Long>()
     private val liveBytes = MutableStateFlow<Map<Long, Long>>(emptyMap())
     private val progressEmitAt = ConcurrentHashMap<Long, Long>()
     private val client = OkHttpClient.Builder()
@@ -63,6 +70,12 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
+    private val credentialStore = CloudCredentialStore(appContext)
+    private val cloudResolver = CloudDownloadResolver(
+        gateway = CloudShareService(),
+        credentialProvider = { platform -> credentialStore.getForRequest(platform) },
+        savedCredentialProvider = { platform -> credentialStore.get(platform) },
+    )
 
     override val tasks: StateFlow<List<DownloadTask>> = combine(dao.observeAll(), liveBytes) { rows, live ->
         rows.map { entity -> entity.toDomain(live[entity.id] ?: entity.downloadedBytes) }
@@ -73,16 +86,57 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
             val interrupted = dao.getActive()
             dao.markInterruptedAsPaused(now())
             val autoResumeIds = mutableSetOf<Long>()
-            interrupted.filter { it.sourceKind == "github" }.forEach { task ->
+            interrupted.forEach { task ->
                 val bytes = safeDownloadedBytes(task.id, task.totalBytes ?: task.expectedSizeBytes)
-                dao.updateProgress(task.id, bytes, task.totalBytes ?: task.expectedSizeBytes, now())
-                dao.updatePhase(task.id, DownloadPhase.QUEUED.name, updatedAt = now())
-                autoResumeIds += task.id
+                if (bytes != task.downloadedBytes) {
+                    dao.updateProgress(task.id, bytes, task.totalBytes ?: task.expectedSizeBytes, now())
+                }
+                when {
+                    task.sourceKind == "github" -> {
+                        dao.updatePhase(task.id, DownloadPhase.QUEUED.name, updatedAt = now())
+                        autoResumeIds += task.id
+                    }
+                    task.isCloudTask -> {
+                        val reference = CloudTaskReference.fromJson(task.cloudReferenceJson)
+                        if (reference == null) {
+                            dao.updatePhase(
+                                task.id,
+                                DownloadPhase.PAUSED.name,
+                                "CLOUD_REFERENCE_MISSING",
+                                "旧任务缺少网盘分享引用，请返回网盘页重新选择 APK 下载。",
+                                now(),
+                            )
+                        } else {
+                            val decision = cloudResolver.autoResumeDecision(reference)
+                            if (decision.allowed) {
+                                dao.updatePhase(task.id, DownloadPhase.QUEUED.name, updatedAt = now())
+                                autoResumeIds += task.id
+                            } else {
+                                dao.updatePhase(
+                                    task.id,
+                                    DownloadPhase.PAUSED.name,
+                                    decision.errorCode,
+                                    decision.message,
+                                    now(),
+                                )
+                            }
+                        }
+                    }
+                }
             }
             dao.getPaused().forEach { task ->
                 val bytes = safeDownloadedBytes(task.id, task.totalBytes ?: task.expectedSizeBytes)
                 if (bytes != task.downloadedBytes) {
                     dao.updateProgress(task.id, bytes, task.totalBytes ?: task.expectedSizeBytes, now())
+                }
+                if (task.isCloudTask && task.cloudReferenceJson == null && task.errorCode == null) {
+                    dao.updatePhase(
+                        task.id,
+                        DownloadPhase.PAUSED.name,
+                        "CLOUD_REFERENCE_MISSING",
+                        "旧任务缺少网盘分享引用，请返回网盘页重新选择 APK 下载。",
+                        now(),
+                    )
                 }
             }
             if (autoResumeIds.isNotEmpty()) {
@@ -94,23 +148,32 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
 
     override suspend fun enqueue(request: DownloadRequest, transientHeaders: Map<String, String>): Long {
         require(request.url.startsWith("https://")) { "仅允许 HTTPS 下载来源" }
+        request.cloudReference?.let { reference ->
+            require(reference.isValid()) { "网盘任务引用无效" }
+        }
         val current = now()
+        val isCloudTask = request.cloudReference != null
         val id = dao.insert(
             DownloadTaskEntity(
                 sourceKey = request.sourceKey,
                 sourceKind = request.sourceKind,
-                url = request.url,
+                url = if (isCloudTask) CLOUD_PENDING_URL else request.url,
                 displayName = sanitizeFileName(request.displayName),
                 expectedSizeBytes = request.expectedSizeBytes?.takeIf { it >= 0 },
                 expectedSha256Hex = normalizeSha256(request.expectedSha256Hex),
                 totalBytes = request.expectedSizeBytes?.takeIf { it > 0 },
                 downloadedBytes = 0,
                 phase = DownloadPhase.QUEUED.name,
+                cloudReferenceJson = request.cloudReference?.toJson(),
                 createdAt = current,
                 updatedAt = current,
             )
         )
-        if (transientHeaders.isNotEmpty()) {
+        if (isCloudTask) {
+            this.transientHeaders[id] = transientHeaders.toMap()
+            transientUrls[id] = request.url
+            freshlyResolvedCloudTasks.add(id)
+        } else if (transientHeaders.isNotEmpty()) {
             this.transientHeaders[id] = transientHeaders.toMap()
         }
         DownloadForegroundService.start(appContext)
@@ -121,6 +184,7 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
     override suspend fun pause(taskId: Long) {
         val record = dao.getById(taskId) ?: return
         if (record.phase in TERMINAL_PHASES) return
+        freshlyResolvedCloudTasks.remove(taskId)
         val marked = dao.pauseIfActive(taskId, now())
         if (marked == 0) {
             val latest = dao.getById(taskId)
@@ -136,6 +200,9 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
     override suspend fun resume(taskId: Long) {
         val record = dao.getById(taskId) ?: return
         if (record.phase !in setOf(DownloadPhase.PAUSED.name, DownloadPhase.FAILED.name)) return
+        freshlyResolvedCloudTasks.remove(taskId)
+        transientUrls.remove(taskId)
+        transientHeaders.remove(taskId)
         dao.updatePhase(taskId, DownloadPhase.QUEUED.name, updatedAt = now())
         DownloadForegroundService.start(appContext)
         startTask(taskId)
@@ -147,6 +214,9 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
         val record = dao.getById(taskId) ?: return
         if (record.phase in TERMINAL_PHASES) return
         if (dao.cancelIfNotCompleted(taskId, now()) == 0) return
+        freshlyResolvedCloudTasks.remove(taskId)
+        transientHeaders.remove(taskId)
+        transientUrls.remove(taskId)
         val job = jobs[taskId]
         job?.cancel()
         runCatching { job?.join() }
@@ -160,6 +230,8 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
         runCatching { job?.join() }
         dao.deleteById(taskId)
         transientHeaders.remove(taskId)
+        transientUrls.remove(taskId)
+        freshlyResolvedCloudTasks.remove(taskId)
         liveBytes.updateMap(taskId, null)
         withContext(Dispatchers.IO) {
             workDir(taskId).deleteRecursively()
@@ -185,48 +257,74 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
     }
 
     private suspend fun execute(taskId: Long) {
-        var record = dao.getById(taskId) ?: return
-        if (record.phase in TERMINAL_PHASES || record.phase == DownloadPhase.PAUSED.name) return
-        val headers = transientHeaders[taskId] ?: defaultHeadersFor(record)
+        val initial = dao.getById(taskId) ?: return
+        if (initial.phase in TERMINAL_PHASES || initial.phase == DownloadPhase.PAUSED.name) return
         dao.updatePhase(taskId, DownloadPhase.RUNNING.name, updatedAt = now())
+        val refreshPolicy = CloudRefreshPolicy()
         try {
-            withContext(Dispatchers.IO) {
-                ensureSpace(workDir(taskId), record.expectedSizeBytes)
-                val probe = probe(record.url, headers)
-                val total = probe.totalBytes ?: record.expectedSizeBytes ?: -1L
-                if (record.expectedSizeBytes != null && total > 0 && total != record.expectedSizeBytes) {
-                    throw DownloadFailure("SIZE_MISMATCH", "服务器文件大小与上游记录不一致")
-                }
-                if (total > 0 && probe.supportsRange) {
-                    downloadRanged(taskId, record, headers, probe, total)
-                } else {
-                    downloadSingleStream(taskId, record, headers, total)
-                }
+            while (true) {
+                val current = dao.getById(taskId) ?: return
+                if (current.phase in TERMINAL_PHASES || current.phase == DownloadPhase.PAUSED.name) return
+                val prepared = prepareExecution(taskId, current)
+                try {
+                    withContext(Dispatchers.IO) {
+                        ensureSpace(workDir(taskId), prepared.record.expectedSizeBytes)
+                        val probe = probe(prepared.record.url, prepared.headers)
+                        val total = probe.totalBytes ?: prepared.record.expectedSizeBytes ?: -1L
+                        if (prepared.record.expectedSizeBytes != null && total > 0 && total != prepared.record.expectedSizeBytes) {
+                            throw DownloadFailure("SIZE_MISMATCH", "服务器文件大小与上游记录不一致")
+                        }
+                        if (total > 0 && probe.supportsRange) {
+                            downloadRanged(taskId, prepared.record, prepared.headers, probe, total)
+                        } else {
+                            downloadSingleStream(taskId, prepared.record, prepared.headers, total)
+                        }
 
-                record = dao.getById(taskId) ?: return@withContext
-                if (dao.getById(taskId)?.phase == DownloadPhase.CANCELED.name) return@withContext
-                dao.markVerifying(taskId, total.coerceAtLeast(0), total.takeIf { it > 0 }, now())
-                val (artifactName, size, sha256) = finalizeArtifact(taskId, record, total)
-                val published = dao.markCompleted(taskId, size, sha256, artifactName, now())
-                if (published == 0) {
-                    artifactDir(taskId).deleteRecursively()
+                        if (dao.getById(taskId)?.phase == DownloadPhase.CANCELED.name) return@withContext
+                        val latest = dao.getById(taskId) ?: return@withContext
+                        dao.markVerifying(taskId, total.coerceAtLeast(0), total.takeIf { it > 0 }, now())
+                        val (artifactName, size, sha256) = finalizeArtifact(taskId, latest, total)
+                        val published = dao.markCompleted(taskId, size, sha256, artifactName, now())
+                        if (published == 0) {
+                            artifactDir(taskId).deleteRecursively()
+                        }
+                        liveBytes.updateMap(taskId, null)
+                    }
+                    return
+                } catch (failure: DownloadFailure) {
+                    if (current.isCloudTask && refreshPolicy.shouldRefresh(failure.code)) {
+                        transientHeaders.remove(taskId)
+                        transientUrls.remove(taskId)
+                        val bytes = safeDownloadedBytes(taskId, current.totalBytes ?: current.expectedSizeBytes)
+                        dao.updateProgress(taskId, bytes, current.totalBytes ?: current.expectedSizeBytes, now())
+                        continue
+                    }
+                    throw failure
                 }
-                liveBytes.updateMap(taskId, null)
             }
         } catch (cancel: CancellationException) {
             val latest = dao.getById(taskId)
             if (latest != null && latest.phase !in TERMINAL_PHASES) {
                 val bytes = safeDownloadedBytes(taskId, latest.totalBytes)
                 dao.updateProgress(taskId, bytes, latest.totalBytes, now())
-                dao.updatePhase(taskId, DownloadPhase.PAUSED.name, updatedAt = now())
+                if (latest.phase in ACTIVE_PHASES) {
+                    dao.updatePhase(taskId, DownloadPhase.PAUSED.name, updatedAt = now())
+                }
             }
             throw cancel
         } catch (failure: DownloadFailure) {
-            if (dao.getById(taskId)?.phase != DownloadPhase.CANCELED.name) {
-                dao.updatePhase(taskId, DownloadPhase.FAILED.name, failure.code, failure.message, now())
+            val latest = dao.getById(taskId)
+            if (latest != null && latest.phase in ACTIVE_PHASES) {
+                val message = if (latest.isCloudTask && failure.code in CloudRefreshPolicy.EXPIRY_ERROR_CODES) {
+                    "刷新网盘下载地址后仍被拒绝，请稍后重试"
+                } else {
+                    failure.message
+                }
+                dao.updatePhase(taskId, DownloadPhase.FAILED.name, failure.code, message, now())
             }
         } catch (error: IOException) {
-            if (dao.getById(taskId)?.phase != DownloadPhase.CANCELED.name) {
+            val latest = dao.getById(taskId)
+            if (latest != null && latest.phase in ACTIVE_PHASES) {
                 dao.updatePhase(
                     taskId,
                     DownloadPhase.FAILED.name,
@@ -236,7 +334,8 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
                 )
             }
         } catch (error: Exception) {
-            if (dao.getById(taskId)?.phase != DownloadPhase.CANCELED.name) {
+            val latest = dao.getById(taskId)
+            if (latest != null && latest.phase in ACTIVE_PHASES) {
                 dao.updatePhase(
                     taskId,
                     DownloadPhase.FAILED.name,
@@ -246,8 +345,59 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
                 )
             }
         } finally {
+            freshlyResolvedCloudTasks.remove(taskId)
+            transientHeaders.remove(taskId)
+            transientUrls.remove(taskId)
             jobs.remove(taskId, currentCoroutineContext()[Job])
         }
+    }
+
+    private suspend fun prepareExecution(taskId: Long, record: DownloadTaskEntity): PreparedExecution {
+        checkActive()
+        if (!record.isCloudTask) {
+            return PreparedExecution(record, transientHeaders[taskId] ?: defaultHeadersFor(record))
+        }
+        val reference = CloudTaskReference.fromJson(record.cloudReferenceJson)
+            ?: throw DownloadFailure("CLOUD_REFERENCE_MISSING", "任务缺少网盘分享引用，请返回网盘页重新选择 APK 下载。")
+        if (record.sourceKind != "cloud:${reference.platform}") {
+            throw DownloadFailure("CLOUD_REFERENCE_INVALID", "网盘任务引用与来源不一致，请返回网盘页重新选择 APK 下载。")
+        }
+
+        val freshHeaders = transientHeaders[taskId]
+        val freshUrl = transientUrls[taskId]
+        if (freshlyResolvedCloudTasks.remove(taskId) && freshHeaders != null && freshUrl != null) {
+            return PreparedExecution(record.copy(url = freshUrl), freshHeaders)
+        }
+
+        transientHeaders.remove(taskId)
+        transientUrls.remove(taskId)
+        val resolved = cloudResolver.resolve(reference).getOrElse { error ->
+            if (error is CancellationException) throw error
+            if (error is CloudResolveException) {
+                throw DownloadFailure(error.code, error.message ?: "无法刷新网盘下载地址，请返回网盘页重试")
+            }
+            throw DownloadFailure(
+                "CLOUD_REFRESH_FAILED",
+                error.message?.take(180) ?: "无法刷新网盘下载地址，请返回网盘页重试",
+            )
+        }
+        if (!resolved.url.startsWith("https://")) {
+            throw DownloadFailure("CLOUD_LINK_UNSAFE", "网盘返回了非 HTTPS 下载地址，已拒绝。")
+        }
+        if (record.expectedSizeBytes != null && resolved.sizeBytes > 0 && resolved.sizeBytes != record.expectedSizeBytes) {
+            throw DownloadFailure(
+                "CLOUD_FILE_CHANGED",
+                "目标 APK 的大小已变化，已拒绝继续该任务，请返回网盘页重新选择。",
+            )
+        }
+        checkActive()
+        val latest = dao.getById(taskId) ?: record
+        if (latest.phase !in ACTIVE_PHASES) {
+            throw CancellationException("任务已暂停或取消")
+        }
+        transientUrls[taskId] = resolved.url
+        transientHeaders[taskId] = resolved.headers
+        return PreparedExecution(latest.copy(url = resolved.url), resolved.headers)
     }
 
     private fun defaultHeadersFor(record: DownloadTaskEntity): Map<String, String> {
@@ -705,6 +855,11 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
 
     private fun now(): Long = System.currentTimeMillis()
 
+    private data class PreparedExecution(
+        val record: DownloadTaskEntity,
+        val headers: Map<String, String>,
+    )
+
     private data class ProbeResult(
         val totalBytes: Long?,
         val etag: String?,
@@ -732,9 +887,18 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
         const val BUFFER_SIZE = 64 * 1024
         const val SAFETY_MARGIN_BYTES = 32L * 1024L * 1024L
         const val PROGRESS_EMIT_INTERVAL_MS = 150L
+        const val CLOUD_PENDING_URL = "https://cloud.invalid/pending"
+        val ACTIVE_PHASES = setOf(
+            DownloadPhase.QUEUED.name,
+            DownloadPhase.RUNNING.name,
+            DownloadPhase.VERIFYING.name,
+        )
         val TERMINAL_PHASES = setOf(DownloadPhase.COMPLETED.name, DownloadPhase.CANCELED.name)
     }
 }
+
+private val DownloadTaskEntity.isCloudTask: Boolean
+    get() = sourceKind.startsWith("cloud:")
 
 private fun DownloadTaskEntity.toDomain(downloaded: Long): DownloadTask = DownloadTask(
     id = id,

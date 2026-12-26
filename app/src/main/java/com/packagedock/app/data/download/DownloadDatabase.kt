@@ -10,6 +10,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "download_tasks")
@@ -28,6 +30,7 @@ data class DownloadTaskEntity(
     val artifactId: String? = null,
     val errorCode: String? = null,
     val errorMessage: String? = null,
+    val cloudReferenceJson: String? = null,
     val createdAt: Long,
     val updatedAt: Long,
 )
@@ -52,6 +55,7 @@ interface DownloadTaskDao {
     @Query("UPDATE download_tasks SET phase = :phase, errorCode = :errorCode, errorMessage = :errorMessage, updatedAt = :updatedAt WHERE id = :id")
     suspend fun updatePhase(id: Long, phase: String, errorCode: String? = null, errorMessage: String? = null, updatedAt: Long)
 
+
     @Query("UPDATE download_tasks SET phase = 'PAUSED', updatedAt = :now WHERE id = :id AND phase NOT IN ('COMPLETED','CANCELED','PAUSED')")
     suspend fun pauseIfActive(id: Long, now: Long): Int
 
@@ -74,19 +78,26 @@ interface DownloadTaskDao {
     suspend fun deleteById(id: Long)
 }
 
-@Database(entities = [DownloadTaskEntity::class], version = 1, exportSchema = false)
+@Database(entities = [DownloadTaskEntity::class], version = 2, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun downloadTaskDao(): DownloadTaskDao
 
     companion object {
         @Volatile private var instance: AppDatabase? = null
 
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE download_tasks ADD COLUMN cloudReferenceJson TEXT")
+                db.execSQL("UPDATE download_tasks SET url = 'https://cloud.invalid/pending' WHERE sourceKind LIKE 'cloud:%'")
+            }
+        }
+
         fun get(context: Context): AppDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(
                 context.applicationContext,
                 AppDatabase::class.java,
                 "packagedock.db",
-            ).fallbackToDestructiveMigration().build().also { instance = it }
+            ).addMigrations(MIGRATION_1_2).build().also { instance = it }
         }
     }
 }

@@ -1,5 +1,6 @@
 package com.packagedock.app.data.cloud
 
+import kotlinx.coroutines.CancellationException
 import com.yunx.app.data.network.C139Api
 import com.yunx.app.data.network.BaiduApi
 import com.yunx.app.data.network.BaiduConstants
@@ -42,6 +43,8 @@ data class CloudOpened(
     val platform: SharePlatform,
     val session: ShareSession,
     val rootDirId: String,
+    val sourceUrl: String,
+    val sharePassword: String?,
 )
 
 data class CloudResolvedDownload(
@@ -67,33 +70,38 @@ class CloudShareService(
         deviceIdProvider = { null },
         captchaProvider = { null },
     ),
-) {
+) : CloudShareGateway {
     fun recognize(text: String): SharePlatform? = ShareLinkParser.parse(text)?.platform
 
-    fun isSupported(platform: SharePlatform?): Boolean = platform in SUPPORTED_PLATFORMS
+    override fun isSupported(platform: SharePlatform?): Boolean = platform in SUPPORTED_PLATFORMS
 
-    suspend fun open(text: String, cookie: String): Result<CloudOpened> {
+    override suspend fun open(text: String, password: String?, cookie: String): Result<CloudOpened> {
         val parsed = ShareLinkParser.parse(text)
             ?: return Result.failure(IllegalArgumentException("没有识别到支持的网盘分享链接"))
+        val sourceUrl = extractShareUrl(text)
+            ?: return Result.failure(IllegalArgumentException("没有从分享文案中找到完整链接"))
         val repository = repositoryFor(parsed.platform)
             ?: return Result.failure(IllegalArgumentException("${parsed.platform.displayName} 解析器尚未接入"))
-        return runCatching {
-            val session = repository.createSession(text, parsed.pwd, cookie).getOrThrow()
+        val effectivePwd = password?.takeIf { it.isNotBlank() } ?: parsed.pwd
+        return captureResult {
+            val session = repository.createSession(text, effectivePwd, cookie).getOrThrow()
             CloudOpened(
                 platform = parsed.platform,
                 session = session,
                 rootDirId = rootDirFor(parsed.platform),
+                sourceUrl = sourceUrl,
+                sharePassword = effectivePwd?.takeIf { it.isNotBlank() },
             )
         }
     }
 
-    suspend fun list(opened: CloudOpened, dirId: String, cookie: String): Result<List<ShareFile>> {
+    override suspend fun list(opened: CloudOpened, dirId: String, cookie: String): Result<List<ShareFile>> {
         val repository = repositoryFor(opened.platform)
             ?: return Result.failure(IllegalArgumentException("平台尚未接入"))
         return repository.listFiles(opened.session, dirId, cookie)
     }
 
-    suspend fun resolve(
+    override suspend fun resolve(
         opened: CloudOpened,
         file: ShareFile,
         cookie: String,
@@ -112,7 +120,7 @@ class CloudShareService(
         if (opened.platform == SharePlatform.BAIDU) {
             return Result.failure(IllegalStateException("百度当前仅支持公共无提取码分享的匿名浏览；登录转存取链将在后续阶段接入"))
         }
-        return runCatching {
+        return captureResult {
             val link = if (opened.platform == SharePlatform.PAN115) {
                 // Stage 4 is intentionally web-direct only. Do not perform login-only temp transfers
                 // until download-terminal cleanup is wired end-to-end.
@@ -134,7 +142,7 @@ class CloudShareService(
         }
     }
 
-    fun isApkFile(file: ShareFile): Boolean {
+    override fun isApkFile(file: ShareFile): Boolean {
         if (file.isdir) return false
         val lower = file.fname.lowercase()
         return lower.endsWith(".apk") && !lower.contains("split_") && !lower.contains("split-")
@@ -222,7 +230,12 @@ class CloudShareService(
         }
     }
 
+    private fun extractShareUrl(text: String): String? =
+        SHARE_URL_REGEX.find(text.trim())?.value
+            ?.trimEnd('。', '，', ',', '；', ';', ')', ']', '}', '"', '\'')
+
     private companion object {
+        val SHARE_URL_REGEX = Regex("""https?://[^\s]+""")
         val SUPPORTED_PLATFORMS = setOf(
             SharePlatform.QUARK,
             SharePlatform.UC,
@@ -237,3 +250,12 @@ class CloudShareService(
         )
     }
 }
+
+private inline fun <T> captureResult(block: () -> T): Result<T> =
+    try {
+        Result.success(block())
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (error: Throwable) {
+        Result.failure(error)
+    }

@@ -17,6 +17,7 @@ data class DownloadRequest(
     val displayName: String,
     val expectedSizeBytes: Long? = null,
     val expectedSha256Hex: String? = null,
+    val cloudReference: CloudTaskReference? = null,
 )
 
 data class DownloadTask(

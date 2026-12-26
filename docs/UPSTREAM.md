@@ -41,3 +41,8 @@ Generated compatibility shims in `com.yunx.app.{R,util}` exist only to avoid pul
 ## Copied/adapted parse integration
 
 `com.packagedock.app.data.cloud.CloudShareService` is a new PackageDock adapter around the three first-batch repositories. It uses guest/browser-visible parsing paths, exposes only APK files to the downloader, and holds optional Cookie input only in memory.
+
+## PackageDock modifications after import
+
+- `data/network/LanzouApi.kt` and `data/repository/LanzouResolveRepository.kt`: modified on 2026-12-27 so single-file Lanzou shares whose HTML `<title>` is the generic value `文件` can resolve the real filename from the download `inf` field during listing, cache that single link for the immediate download request, and present the correct APK name/size. Both files retain their AGPL notices and modification notes.
+- `YunXDownloadEngine.kt`: extended on 2026-12-27 with `CloudTaskReference` refresh hooks, process-restart auto-resume policy, one-shot reactive refresh on 401/403/404/410, cancellation-safe phase guards, and non-persistence of signed cloud URLs/request headers. Cloud reference serialization and the resolver/refresh policy are PackageDock-original code (AGPL-3.0-or-later).
