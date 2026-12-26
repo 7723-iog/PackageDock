@@ -12,3 +12,5 @@ upstream/
 keystore.properties
 artifacts/
 release/
+hs_err_pid*.log
+replay_pid*.log

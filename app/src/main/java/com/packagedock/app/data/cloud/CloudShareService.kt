@@ -18,6 +18,8 @@ import com.yunx.app.data.network.ShareLinkParser
 import com.yunx.app.data.network.SharePlatform
 import com.yunx.app.data.network.UCConstants
 import com.yunx.app.data.network.UCApi
+import com.yunx.app.data.network.XunleiApi
+import com.yunx.app.data.network.XunleiConstants
 import com.yunx.app.data.network.model.DownloadLink
 import com.yunx.app.data.network.model.ShareFile
 import com.yunx.app.data.network.model.ShareSession
@@ -31,6 +33,7 @@ import com.yunx.app.data.repository.Pan123ResolveRepository
 import com.yunx.app.data.repository.QuarkResolveRepository
 import com.yunx.app.data.repository.ShareResolveRepository
 import com.yunx.app.data.repository.UCResolveRepository
+import com.yunx.app.data.repository.XunleiResolveRepository
 
 data class CloudOpened(
     val platform: SharePlatform,
@@ -54,6 +57,12 @@ class CloudShareService(
     private val pan123Repository: Pan123ResolveRepository = Pan123ResolveRepository(Pan123Api()) { null },
     private val c139Repository: C139ResolveRepository = C139ResolveRepository(C139Api()),
     private val pan115Repository: Pan115ResolveRepository = Pan115ResolveRepository(Pan115Api()),
+    private val xunleiRepository: XunleiResolveRepository = XunleiResolveRepository(
+        api = XunleiApi(),
+        accountProvider = { null },
+        deviceIdProvider = { null },
+        captchaProvider = { null },
+    ),
 ) {
     fun recognize(text: String): SharePlatform? = ShareLinkParser.parse(text)?.platform
 
@@ -93,6 +102,9 @@ class CloudShareService(
         if (opened.platform == SharePlatform.C139 && cookie.isBlank()) {
             return Result.failure(IllegalStateException("139 和彩云下载直链需要登录 Cookie；请返回输入页填写包含账号信息的 Cookie"))
         }
+        if (opened.platform == SharePlatform.XUNLEI) {
+            return Result.failure(IllegalStateException("迅雷当前仅支持匿名浏览；登录、验证码与转存取链将在后续阶段接入"))
+        }
         return runCatching {
             val link = if (opened.platform == SharePlatform.PAN115) {
                 // Stage 4 is intentionally web-direct only. Do not perform login-only temp transfers
@@ -130,6 +142,7 @@ class CloudShareService(
         SharePlatform.PAN123 -> pan123Repository
         SharePlatform.C139 -> c139Repository
         SharePlatform.PAN115 -> pan115Repository
+        SharePlatform.XUNLEI -> xunleiRepository
         else -> null
     }
 
@@ -191,6 +204,9 @@ class CloudShareService(
                 "Referer" to Pan115Constants.DOWNLOAD_REFERER,
                 "Cookie" to Pan115Constants.mergeCookies("", link.guestCookie),
             )
+            SharePlatform.XUNLEI -> linkedMapOf(
+                "User-Agent" to XunleiConstants.APP_UA,
+            )
             else -> emptyMap()
         }
     }
@@ -205,6 +221,7 @@ class CloudShareService(
             SharePlatform.PAN123,
             SharePlatform.C139,
             SharePlatform.PAN115,
+            SharePlatform.XUNLEI,
         )
     }
 }

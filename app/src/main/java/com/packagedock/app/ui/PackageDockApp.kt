@@ -15,6 +15,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -35,9 +36,22 @@ enum class MainTab(val label: String) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PackageDockApp(viewModel: GitHubViewModel = viewModel()) {
+fun PackageDockApp(
+    viewModel: GitHubViewModel = viewModel(),
+    sharedText: String? = null,
+    onSharedTextConsumed: () -> Unit = {},
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableStateOf(MainTab.GITHUB) }
+    var cloudDraft by rememberSaveable { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(sharedText) {
+        if (!sharedText.isNullOrBlank()) {
+            cloudDraft = sharedText
+            tab = MainTab.CLOUD
+            onSharedTextConsumed()
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -90,7 +104,12 @@ fun PackageDockApp(viewModel: GitHubViewModel = viewModel()) {
                     onOpenTokenDialog = viewModel::openTokenDialog,
                 )
             }
-            MainTab.CLOUD -> androidx.compose.foundation.layout.Box(modifier = contentModifier) { CloudScreen() }
+            MainTab.CLOUD -> androidx.compose.foundation.layout.Box(modifier = contentModifier) {
+                CloudScreen(
+                    initialText = cloudDraft,
+                    onInitialTextConsumed = { cloudDraft = null },
+                )
+            }
             MainTab.TASKS -> androidx.compose.foundation.layout.Box(modifier = contentModifier) { TasksScreen() }
         }
     }

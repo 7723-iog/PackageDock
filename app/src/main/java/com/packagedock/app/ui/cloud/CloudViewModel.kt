@@ -137,6 +137,10 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(notice = "139 和彩云当前仅支持浏览；请返回输入页填写账号 Cookie 后再下载 APK。") }
             return
         }
+        if (opened.platform == SharePlatform.XUNLEI) {
+            _state.update { it.copy(notice = "迅雷当前仅支持匿名浏览；登录、验证码与转存取链将在后续阶段接入。") }
+            return
+        }
         viewModelScope.launch {
             _state.update { it.copy(busyFileId = file.fid, notice = null, error = null) }
             service.resolve(opened, file, snapshot.cookie)
