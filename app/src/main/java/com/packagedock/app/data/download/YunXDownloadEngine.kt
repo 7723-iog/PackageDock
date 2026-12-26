@@ -70,12 +70,24 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
 
     init {
         scope.launch {
+            val interrupted = dao.getActive()
             dao.markInterruptedAsPaused(now())
+            val autoResumeIds = mutableSetOf<Long>()
+            interrupted.filter { it.sourceKind == "github" }.forEach { task ->
+                val bytes = safeDownloadedBytes(task.id, task.totalBytes ?: task.expectedSizeBytes)
+                dao.updateProgress(task.id, bytes, task.totalBytes ?: task.expectedSizeBytes, now())
+                dao.updatePhase(task.id, DownloadPhase.QUEUED.name, updatedAt = now())
+                autoResumeIds += task.id
+            }
             dao.getPaused().forEach { task ->
                 val bytes = safeDownloadedBytes(task.id, task.totalBytes ?: task.expectedSizeBytes)
                 if (bytes != task.downloadedBytes) {
                     dao.updateProgress(task.id, bytes, task.totalBytes ?: task.expectedSizeBytes, now())
                 }
+            }
+            if (autoResumeIds.isNotEmpty()) {
+                DownloadForegroundService.start(appContext)
+                autoResumeIds.forEach(::startTask)
             }
         }
     }
@@ -175,7 +187,7 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
     private suspend fun execute(taskId: Long) {
         var record = dao.getById(taskId) ?: return
         if (record.phase in TERMINAL_PHASES || record.phase == DownloadPhase.PAUSED.name) return
-        val headers = transientHeaders[taskId].orEmpty()
+        val headers = transientHeaders[taskId] ?: defaultHeadersFor(record)
         dao.updatePhase(taskId, DownloadPhase.RUNNING.name, updatedAt = now())
         try {
             withContext(Dispatchers.IO) {
@@ -236,6 +248,16 @@ class YunXDownloadEngine(context: Context) : DownloadEngine {
         } finally {
             jobs.remove(taskId, currentCoroutineContext()[Job])
         }
+    }
+
+    private fun defaultHeadersFor(record: DownloadTaskEntity): Map<String, String> {
+        if (record.sourceKind == "github" &&
+            record.url.startsWith("https://api.github.com/repos/") &&
+            record.url.contains("/releases/assets/")
+        ) {
+            return mapOf("Accept" to "application/octet-stream")
+        }
+        return emptyMap()
     }
 
     private fun probe(url: String, headers: Map<String, String>): ProbeResult {

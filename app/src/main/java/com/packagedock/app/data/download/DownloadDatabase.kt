@@ -43,6 +43,9 @@ interface DownloadTaskDao {
     @Query("SELECT * FROM download_tasks WHERE phase = 'PAUSED'")
     suspend fun getPaused(): List<DownloadTaskEntity>
 
+    @Query("SELECT * FROM download_tasks WHERE phase IN ('QUEUED','RUNNING','VERIFYING')")
+    suspend fun getActive(): List<DownloadTaskEntity>
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(entity: DownloadTaskEntity): Long
 
