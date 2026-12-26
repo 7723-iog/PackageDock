@@ -1,5 +1,9 @@
 package com.packagedock.app.data.cloud
 
+import com.yunx.app.data.network.GuangYaApi
+import com.yunx.app.data.network.GuangYaConstants
+import com.yunx.app.data.network.ILanzouApi
+import com.yunx.app.data.network.ILanzouConstants
 import com.yunx.app.data.network.LanzouApi
 import com.yunx.app.data.network.LanzouConstants
 import com.yunx.app.data.network.QuarkApi
@@ -11,6 +15,9 @@ import com.yunx.app.data.network.UCApi
 import com.yunx.app.data.network.model.DownloadLink
 import com.yunx.app.data.network.model.ShareFile
 import com.yunx.app.data.network.model.ShareSession
+import com.yunx.app.data.repository.GuangYaResolveRepository
+import com.yunx.app.data.repository.ILanzouAccountRepository
+import com.yunx.app.data.repository.ILanzouResolveRepository
 import com.yunx.app.data.repository.LanzouResolveRepository
 import com.yunx.app.data.repository.QuarkResolveRepository
 import com.yunx.app.data.repository.ShareResolveRepository
@@ -33,6 +40,8 @@ class CloudShareService(
     private val quarkRepository: QuarkResolveRepository = QuarkResolveRepository(QuarkApi()),
     private val ucRepository: UCResolveRepository = UCResolveRepository(UCApi()),
     private val lanzouRepository: LanzouResolveRepository = LanzouResolveRepository(LanzouApi()),
+    private val guangYaRepository: GuangYaResolveRepository = GuangYaResolveRepository(GuangYaApi()) { null },
+    private val iLanzouRepository: ILanzouResolveRepository = ILanzouResolveRepository(ILanzouApi(), ILanzouAccountRepository()),
 ) {
     fun recognize(text: String): SharePlatform? = ShareLinkParser.parse(text)?.platform
 
@@ -94,12 +103,16 @@ class CloudShareService(
         SharePlatform.QUARK -> quarkRepository
         SharePlatform.UC -> ucRepository
         SharePlatform.LANZOU -> lanzouRepository
+        SharePlatform.GUANGYA -> guangYaRepository
+        SharePlatform.ILANZOU -> iLanzouRepository
         else -> null
     }
 
     private fun rootDirFor(platform: SharePlatform): String = when (platform) {
         SharePlatform.QUARK -> QuarkConstants.DEFAULT_PDIR_FID
         SharePlatform.UC -> UCConstants.DEFAULT_PDIR_FID
+        SharePlatform.GUANGYA -> GuangYaConstants.ROOT_PARENT_ID
+        SharePlatform.ILANZOU -> ILanzouConstants.ROOT_FOLDER_ID
         else -> "0"
     }
 
@@ -132,11 +145,26 @@ class CloudShareService(
                     "Cookie" to LanzouConstants.DOWN_IP_COOKIE,
                 )
             }
+            SharePlatform.GUANGYA -> linkedMapOf(
+                "User-Agent" to GuangYaConstants.WEB_UA,
+                "Referer" to GuangYaConstants.DOWNLOAD_REFERER,
+            )
+            SharePlatform.ILANZOU -> linkedMapOf(
+                "User-Agent" to ILanzouConstants.WEB_UA,
+                "Referer" to ILanzouConstants.DOWNLOAD_REFERER,
+                "Origin" to ILanzouConstants.WEB_SITE,
+            )
             else -> emptyMap()
         }
     }
 
     private companion object {
-        val SUPPORTED_PLATFORMS = setOf(SharePlatform.QUARK, SharePlatform.UC, SharePlatform.LANZOU)
+        val SUPPORTED_PLATFORMS = setOf(
+            SharePlatform.QUARK,
+            SharePlatform.UC,
+            SharePlatform.LANZOU,
+            SharePlatform.GUANGYA,
+            SharePlatform.ILANZOU,
+        )
     }
 }
