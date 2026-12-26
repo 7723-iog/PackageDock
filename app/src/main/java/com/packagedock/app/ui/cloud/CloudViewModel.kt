@@ -129,6 +129,10 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
         val opened = snapshot.opened ?: return
         if (!service.isApkFile(file)) return
         if (snapshot.busyFileId != null) return
+        if (opened.platform == SharePlatform.PAN123 && snapshot.cookie.isBlank()) {
+            _state.update { it.copy(notice = "123 云盘当前仅支持浏览；请返回输入页填写 authorToken 后再下载 APK。") }
+            return
+        }
         viewModelScope.launch {
             _state.update { it.copy(busyFileId = file.fid, notice = null, error = null) }
             service.resolve(opened, file, snapshot.cookie)

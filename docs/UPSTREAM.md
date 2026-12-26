@@ -23,8 +23,9 @@ The import script is `tools/import_yunx_share_core.py`. It copies these upstream
 - `data/network/LanzouConstants.kt`, `LanzouApi.kt`
 - `data/network/GuangYaConstants.kt`, `GuangYaApi.kt`
 - `data/network/ILanzouConstants.kt`, `ILanzouApi.kt`
+- `data/network/Pan123Constants.kt`, `Pan123DeviceId.kt`, `Pan123LoginSupport.kt`, `Pan123Api.kt`
 - `data/repository/ShareResolveRepository.kt`
-- `data/repository/QuarkResolveRepository.kt`, `UCResolveRepository.kt`, `LanzouResolveRepository.kt`, `GuangYaResolveRepository.kt`, `ILanzouResolveRepository.kt`
+- `data/repository/QuarkResolveRepository.kt`, `UCResolveRepository.kt`, `LanzouResolveRepository.kt`, `GuangYaResolveRepository.kt`, `ILanzouResolveRepository.kt`, `Pan123ResolveRepository.kt`
 - `ILanzouAccountRepository.kt` is a 15-line PackageDock guest-only compatibility shim (no credential storage or login UI)
 - `data/upload/UploadSource.kt`, `UploadIo.kt`, `UploadSigning.kt` (compile-time dependencies of the copied API files; no upload UI is exposed)
 - `app/src/test/.../ShareLinkParserTest.kt`

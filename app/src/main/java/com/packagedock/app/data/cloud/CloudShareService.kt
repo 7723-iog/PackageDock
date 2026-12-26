@@ -4,6 +4,8 @@ import com.yunx.app.data.network.GuangYaApi
 import com.yunx.app.data.network.GuangYaConstants
 import com.yunx.app.data.network.ILanzouApi
 import com.yunx.app.data.network.ILanzouConstants
+import com.yunx.app.data.network.Pan123Api
+import com.yunx.app.data.network.Pan123Constants
 import com.yunx.app.data.network.LanzouApi
 import com.yunx.app.data.network.LanzouConstants
 import com.yunx.app.data.network.QuarkApi
@@ -19,6 +21,7 @@ import com.yunx.app.data.repository.GuangYaResolveRepository
 import com.yunx.app.data.repository.ILanzouAccountRepository
 import com.yunx.app.data.repository.ILanzouResolveRepository
 import com.yunx.app.data.repository.LanzouResolveRepository
+import com.yunx.app.data.repository.Pan123ResolveRepository
 import com.yunx.app.data.repository.QuarkResolveRepository
 import com.yunx.app.data.repository.ShareResolveRepository
 import com.yunx.app.data.repository.UCResolveRepository
@@ -42,6 +45,7 @@ class CloudShareService(
     private val lanzouRepository: LanzouResolveRepository = LanzouResolveRepository(LanzouApi()),
     private val guangYaRepository: GuangYaResolveRepository = GuangYaResolveRepository(GuangYaApi()) { null },
     private val iLanzouRepository: ILanzouResolveRepository = ILanzouResolveRepository(ILanzouApi(), ILanzouAccountRepository()),
+    private val pan123Repository: Pan123ResolveRepository = Pan123ResolveRepository(Pan123Api()) { null },
 ) {
     fun recognize(text: String): SharePlatform? = ShareLinkParser.parse(text)?.platform
 
@@ -75,6 +79,9 @@ class CloudShareService(
     ): Result<CloudResolvedDownload> {
         val repository = repositoryFor(opened.platform)
             ?: return Result.failure(IllegalArgumentException("平台尚未接入"))
+        if (opened.platform == SharePlatform.PAN123 && cookie.isBlank()) {
+            return Result.failure(IllegalStateException("123 云盘下载直链需要登录 Token；请返回输入页填写 authorToken"))
+        }
         return runCatching {
             val link = if (cookie.isBlank()) {
                 repository.getGuestShareDownloadLink(opened.session, file).getOrThrow()
@@ -105,6 +112,7 @@ class CloudShareService(
         SharePlatform.LANZOU -> lanzouRepository
         SharePlatform.GUANGYA -> guangYaRepository
         SharePlatform.ILANZOU -> iLanzouRepository
+        SharePlatform.PAN123 -> pan123Repository
         else -> null
     }
 
@@ -154,6 +162,10 @@ class CloudShareService(
                 "Referer" to ILanzouConstants.DOWNLOAD_REFERER,
                 "Origin" to ILanzouConstants.WEB_SITE,
             )
+            SharePlatform.PAN123 -> linkedMapOf(
+                "User-Agent" to Pan123Constants.WEB_UA,
+                "Referer" to Pan123Constants.DOWNLOAD_REFERER,
+            )
             else -> emptyMap()
         }
     }
@@ -165,6 +177,7 @@ class CloudShareService(
             SharePlatform.LANZOU,
             SharePlatform.GUANGYA,
             SharePlatform.ILANZOU,
+            SharePlatform.PAN123,
         )
     }
 }
