@@ -141,6 +141,10 @@ class CloudViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(notice = "迅雷当前仅支持匿名浏览；登录、验证码与转存取链将在后续阶段接入。") }
             return
         }
+        if (opened.platform == SharePlatform.BAIDU) {
+            _state.update { it.copy(notice = "百度网盘当前仅支持公共无提取码分享匿名浏览；登录转存取链将在后续阶段接入。") }
+            return
+        }
         viewModelScope.launch {
             _state.update { it.copy(busyFileId = file.fid, notice = null, error = null) }
             service.resolve(opened, file, snapshot.cookie)

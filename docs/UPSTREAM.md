@@ -27,8 +27,10 @@ The import script is `tools/import_yunx_share_core.py`. It copies these upstream
 - `data/network/C139Constants.kt`, `C139DeviceInfo.kt`, `C139Kouling.kt`, `C139Api.kt`
 - `data/network/Pan115Constants.kt`, `Pan115Crypto.kt`, `Pan115Api.kt`
 - `data/network/XunleiConstants.kt`, `XunleiDeviceFingerprint.kt`, `XunleiWebCredential.kt`, `XunleiKouling.kt`, `XunleiApi.kt`
+- `data/network/BaiduConstants.kt`, `BaiduApiException.kt`, `BaiduDownloadCrypto.kt`, `BaiduP2pSpec.kt`, `BaiduApi.kt`
 - `data/repository/ShareResolveRepository.kt`
-- `data/repository/QuarkResolveRepository.kt`, `UCResolveRepository.kt`, `LanzouResolveRepository.kt`, `GuangYaResolveRepository.kt`, `ILanzouResolveRepository.kt`, `Pan123ResolveRepository.kt`, `C139ResolveRepository.kt`, `Pan115ResolveRepository.kt`, `XunleiResolveRepository.kt`
+- `data/repository/QuarkResolveRepository.kt`, `UCResolveRepository.kt`, `LanzouResolveRepository.kt`, `GuangYaResolveRepository.kt`, `ILanzouResolveRepository.kt`, `Pan123ResolveRepository.kt`, `C139ResolveRepository.kt`, `Pan115ResolveRepository.kt`, `XunleiResolveRepository.kt`, `BaiduResolveRepository.kt`
+- `LogRedactor.kt` is a PackageDock URL-redaction shim
 - `XunleiAccountEntity.kt` is a 9-line PackageDock guest-only compatibility model; Xunlei login still requires the upstream account flow
 - `ILanzouAccountRepository.kt` is a 15-line PackageDock guest-only compatibility shim (no credential storage or login UI)
 - `data/upload/UploadSource.kt`, `UploadIo.kt`, `UploadSigning.kt` (compile-time dependencies of the copied API files; no upload UI is exposed)

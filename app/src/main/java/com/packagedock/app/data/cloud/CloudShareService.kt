@@ -1,6 +1,8 @@
 package com.packagedock.app.data.cloud
 
 import com.yunx.app.data.network.C139Api
+import com.yunx.app.data.network.BaiduApi
+import com.yunx.app.data.network.BaiduConstants
 import com.yunx.app.data.network.C139Constants
 import com.yunx.app.data.network.GuangYaApi
 import com.yunx.app.data.network.GuangYaConstants
@@ -23,6 +25,7 @@ import com.yunx.app.data.network.XunleiConstants
 import com.yunx.app.data.network.model.DownloadLink
 import com.yunx.app.data.network.model.ShareFile
 import com.yunx.app.data.network.model.ShareSession
+import com.yunx.app.data.repository.BaiduResolveRepository
 import com.yunx.app.data.repository.C139ResolveRepository
 import com.yunx.app.data.repository.GuangYaResolveRepository
 import com.yunx.app.data.repository.ILanzouAccountRepository
@@ -57,6 +60,7 @@ class CloudShareService(
     private val pan123Repository: Pan123ResolveRepository = Pan123ResolveRepository(Pan123Api()) { null },
     private val c139Repository: C139ResolveRepository = C139ResolveRepository(C139Api()),
     private val pan115Repository: Pan115ResolveRepository = Pan115ResolveRepository(Pan115Api()),
+    private val baiduRepository: BaiduResolveRepository = BaiduResolveRepository(BaiduApi()),
     private val xunleiRepository: XunleiResolveRepository = XunleiResolveRepository(
         api = XunleiApi(),
         accountProvider = { null },
@@ -105,6 +109,9 @@ class CloudShareService(
         if (opened.platform == SharePlatform.XUNLEI) {
             return Result.failure(IllegalStateException("迅雷当前仅支持匿名浏览；登录、验证码与转存取链将在后续阶段接入"))
         }
+        if (opened.platform == SharePlatform.BAIDU) {
+            return Result.failure(IllegalStateException("百度当前仅支持公共无提取码分享的匿名浏览；登录转存取链将在后续阶段接入"))
+        }
         return runCatching {
             val link = if (opened.platform == SharePlatform.PAN115) {
                 // Stage 4 is intentionally web-direct only. Do not perform login-only temp transfers
@@ -143,6 +150,7 @@ class CloudShareService(
         SharePlatform.C139 -> c139Repository
         SharePlatform.PAN115 -> pan115Repository
         SharePlatform.XUNLEI -> xunleiRepository
+        SharePlatform.BAIDU -> baiduRepository
         else -> null
     }
 
@@ -207,6 +215,9 @@ class CloudShareService(
             SharePlatform.XUNLEI -> linkedMapOf(
                 "User-Agent" to XunleiConstants.APP_UA,
             )
+            SharePlatform.BAIDU -> linkedMapOf(
+                "User-Agent" to BaiduConstants.UA_NETDISK,
+            )
             else -> emptyMap()
         }
     }
@@ -222,6 +233,7 @@ class CloudShareService(
             SharePlatform.C139,
             SharePlatform.PAN115,
             SharePlatform.XUNLEI,
+            SharePlatform.BAIDU,
         )
     }
 }

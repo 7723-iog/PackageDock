@@ -77,7 +77,7 @@ private fun CloudInput(
     ) {
         Text("网盘分享解析", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
         Text(
-            "粘贴夸克、UC、蓝奏云、蓝奏优享、光鸭、123 云盘或 139 和彩云、115 网盘或迅雷分享文案，应用会尝试识别链接和提取码。当前先接入游客解析；可选填 Cookie 使用现有登录态，Cookie 只保留在本次页面内存中。",
+            "粘贴夸克、UC、蓝奏云、蓝奏优享、光鸭、123 云盘或 139 和彩云、115 网盘、迅雷或百度网盘分享文案，应用会尝试识别链接和提取码。当前先接入游客解析；可选填 Cookie 使用现有登录态，Cookie 只保留在本次页面内存中。",
             style = MaterialTheme.typography.bodyMedium,
         )
         OutlinedTextField(
@@ -90,8 +90,8 @@ private fun CloudInput(
             supportingText = {
                 val platform = state.detectedPlatform
                 val label = when (platform) {
-                    null -> "支持夸克 / UC / 蓝奏云 / 蓝奏优享 / 光鸭 / 123 云盘 / 139 和彩云 / 115 网盘 / 迅雷；百度继续接入"
-                    SharePlatform.QUARK, SharePlatform.UC, SharePlatform.LANZOU, SharePlatform.ILANZOU, SharePlatform.GUANGYA, SharePlatform.PAN123, SharePlatform.C139, SharePlatform.PAN115, SharePlatform.XUNLEI -> "已识别：${platform.displayName}"
+                    null -> "支持夸克 / UC / 蓝奏云 / 蓝奏优享 / 光鸭 / 123 云盘 / 139 和彩云 / 115 网盘 / 迅雷 / 百度网盘（公共无提取码分享）"
+                    SharePlatform.QUARK, SharePlatform.UC, SharePlatform.LANZOU, SharePlatform.ILANZOU, SharePlatform.GUANGYA, SharePlatform.PAN123, SharePlatform.C139, SharePlatform.PAN115, SharePlatform.XUNLEI, SharePlatform.BAIDU -> "已识别：${platform.displayName}"
                     else -> "已识别：${platform.displayName}（当前版本尚未接入）"
                 }
                 Text(label)
@@ -144,6 +144,7 @@ private fun CloudBrowser(
                     opened.platform == SharePlatform.C139 && state.cookie.isBlank() -> "139 和彩云 · 可匿名浏览；下载需返回填写账号 Cookie"
                     opened.platform == SharePlatform.PAN115 -> "115 网盘 · 匿名浏览与小文件网页直链；大文件登录转存稍后接入"
                     opened.platform == SharePlatform.XUNLEI -> "迅雷 · 当前仅支持匿名浏览；登录转存取链稍后接入"
+                    opened.platform == SharePlatform.BAIDU -> "百度网盘 · 仅支持公共无提取码分享匿名浏览；下载稍后接入"
                     else -> "${opened.platform.displayName} · 仅 APK 可下载"
                 },
                 style = MaterialTheme.typography.bodySmall,

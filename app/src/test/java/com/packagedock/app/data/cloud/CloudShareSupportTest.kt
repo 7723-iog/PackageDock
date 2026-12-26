@@ -9,7 +9,7 @@ class CloudShareSupportTest {
     private val service = CloudShareService()
 
     @Test
-    fun `first two batches are recognized as supported`() {
+    fun `all supported drive links are recognized`() {
         listOf(
             SharePlatform.QUARK,
             SharePlatform.UC,
@@ -20,13 +20,12 @@ class CloudShareSupportTest {
             SharePlatform.C139,
             SharePlatform.PAN115,
             SharePlatform.XUNLEI,
+            SharePlatform.BAIDU,
         ).forEach { assertTrue(it.name, service.isSupported(it)) }
     }
 
     @Test
-    fun `later platforms stay explicitly unsupported until integrated`() {
-        listOf(
-            SharePlatform.BAIDU,
-        ).forEach { assertFalse(it.name, service.isSupported(it)) }
+    fun `GitHub is not treated as a cloud drive resolver`() {
+        assertFalse(service.isSupported(SharePlatform.GITHUB))
     }
 }
